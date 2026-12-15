@@ -1,0 +1,175 @@
+import { useEffect, useId, useState } from 'react';
+
+export interface DiceRollResult {
+  readonly die1: number;
+  readonly die2: number;
+  readonly total: number;
+  readonly rollId: number;
+}
+
+export interface DiceRollerProps {
+  readonly roll: DiceRollResult | null;
+  readonly isRolling: boolean;
+  readonly canRoll: boolean;
+  readonly onRoll: () => void;
+}
+
+const PIP_POSITIONS: Readonly<Record<number, readonly [number, number][]>> = {
+  1: [[50, 50]],
+  2: [
+    [28, 28],
+    [72, 72],
+  ],
+  3: [
+    [28, 28],
+    [50, 50],
+    [72, 72],
+  ],
+  4: [
+    [28, 28],
+    [72, 28],
+    [28, 72],
+    [72, 72],
+  ],
+  5: [
+    [28, 28],
+    [72, 28],
+    [50, 50],
+    [28, 72],
+    [72, 72],
+  ],
+  6: [
+    [28, 24],
+    [72, 24],
+    [28, 50],
+    [72, 50],
+    [28, 76],
+    [72, 76],
+  ],
+};
+
+function DieFace({
+  value,
+  isRolling,
+  accent,
+}: {
+  readonly value: number;
+  readonly isRolling: boolean;
+  readonly accent?: 'red' | 'amber' | 'neutral';
+}) {
+  const gradientId = useId();
+  const pips = PIP_POSITIONS[value] ?? PIP_POSITIONS[1];
+  const pipColor =
+    accent === 'red' ? '#dc2626' : value === 1 ? '#b91c1c' : '#0f172a';
+
+  return (
+    <svg
+      viewBox="0 0 100 100"
+      className={`die-svg ${isRolling ? 'die-rolling' : ''}`}
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient id={gradientId} x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor="#fffdf9" />
+          <stop offset="100%" stopColor="#e7dcc4" />
+        </linearGradient>
+      </defs>
+      <rect
+        x="4"
+        y="4"
+        width="92"
+        height="92"
+        rx="20"
+        fill={`url(#${gradientId})`}
+        stroke="#cbbba0"
+        strokeWidth="3.5"
+      />
+      <rect
+        x="9"
+        y="9"
+        width="82"
+        height="82"
+        rx="16"
+        fill="none"
+        stroke="rgba(255, 255, 255, 0.7)"
+        strokeWidth="2"
+      />
+      {pips.map(([cx, cy], idx) => (
+        <circle
+          key={idx}
+          cx={cx}
+          cy={cy}
+          r={value === 1 ? 11.5 : 8.8}
+          fill={pipColor}
+        />
+      ))}
+    </svg>
+  );
+}
+
+export function DiceRoller({
+  roll,
+  isRolling,
+  canRoll,
+  onRoll,
+}: DiceRollerProps) {
+  const [previewDice, setPreviewDice] = useState<readonly [number, number]>([3, 4]);
+
+  useEffect(() => {
+    if (!isRolling) {
+      return;
+    }
+    const interval = window.setInterval(() => {
+      setPreviewDice([
+        Math.floor(Math.random() * 6) + 1,
+        Math.floor(Math.random() * 6) + 1,
+      ]);
+    }, 70);
+
+    return () => {
+      window.clearInterval(interval);
+    };
+  }, [isRolling]);
+
+  const die1 = isRolling ? previewDice[0] : (roll?.die1 ?? 1);
+  const die2 = isRolling ? previewDice[1] : (roll?.die2 ?? 6);
+  const total = isRolling ? die1 + die2 : (roll?.total ?? null);
+
+  const tone =
+    total === 6 || total === 8
+      ? 'red'
+      : total === 7
+        ? 'amber'
+        : 'neutral';
+
+  return (
+    <button
+      type="button"
+      className={`dice-roller ${isRolling ? 'is-rolling' : ''} ${canRoll ? 'can-roll' : ''}`}
+      onClick={canRoll ? onRoll : undefined}
+      disabled={!canRoll && !isRolling}
+      aria-label={
+        isRolling
+          ? 'Lanzando dados'
+          : roll
+            ? `Resultado de los dados: ${roll.die1} y ${roll.die2}, total ${roll.total}`
+            : 'Tirar dos dados'
+      }
+      title={canRoll ? 'Toca para tirar los dados' : undefined}
+    >
+      <div className="dice-pair">
+        <DieFace value={die1} isRolling={isRolling} accent={tone} />
+        <DieFace value={die2} isRolling={isRolling} accent={tone} />
+      </div>
+
+      <div className={`dice-total-badge tone-${tone}`}>
+        <span className="dice-total-label">
+          {isRolling ? '...' : total !== null ? 'Total' : 'Dados'}
+        </span>
+        <strong className="dice-total-value">
+          {isRolling ? '?' : total !== null ? total : '—'}
+        </strong>
+      </div>
+    </button>
+  );
+}
