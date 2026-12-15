@@ -1,7 +1,9 @@
 /**
- * Core domain types for the hexagonal Catan-style board.
+ * Core domain types for the hexagonal Catan-style board and game engine.
  * Pure TypeScript definitions with zero UI or framework dependencies.
  */
+
+import type { CaptainId } from './captains.ts';
 
 export interface CubeCoord {
   readonly q: number;
@@ -50,11 +52,20 @@ export interface Edge {
   readonly adjacentHexIds: readonly string[];
 }
 
+export interface Port {
+  readonly id: string;
+  readonly edgeId: string;
+  readonly vertexIds: readonly [string, string];
+  readonly ratio: 2 | 3;
+  readonly resource: ResourceType | null;
+}
+
 export interface GameBoard {
   readonly radius: number;
   readonly hexes: readonly HexTile[];
   readonly vertices: readonly Vertex[];
   readonly edges: readonly Edge[];
+  readonly ports: readonly Port[];
   readonly hexesById: Readonly<Record<string, HexTile>>;
   readonly verticesById: Readonly<Record<string, Vertex>>;
   readonly edgesById: Readonly<Record<string, Edge>>;
@@ -80,10 +91,27 @@ export interface Building {
 
 export type ResourceHand = Readonly<Record<ResourceType, number>>;
 
+export type ManeuverCardType =
+  | 'knight'
+  | 'victory_point'
+  | 'road_building'
+  | 'year_of_plenty'
+  | 'monopoly';
+
+export interface ManeuverCard {
+  readonly id: string;
+  readonly type: ManeuverCardType;
+  /** Monotonic turn sequence index in which the card was bought. */
+  readonly boughtOnTurn: number;
+  readonly played: boolean;
+}
+
 export interface PlayerConfig {
   readonly id?: string;
   readonly name: string;
   readonly color: string;
+  readonly isBot?: boolean;
+  readonly captainId?: CaptainId;
 }
 
 export interface PlayerStats {
@@ -93,15 +121,41 @@ export interface PlayerStats {
   readonly resourcesCollected: number;
   readonly tradesMade: number;
   readonly robberSteals: number;
+  readonly maneuversBought: number;
+  readonly maneuversPlayed: number;
+  readonly tideTradesMade: number;
 }
 
 export interface PlayerState {
   readonly id: string;
   readonly name: string;
   readonly color: string;
+  readonly isBot: boolean;
+  readonly captainId: CaptainId;
+  readonly captainRoadDiscountUsed: boolean;
+  readonly captainCityDiscountUsed: boolean;
   readonly resources: ResourceHand;
+  readonly tideTokens: number;
+  readonly maneuverCards: readonly ManeuverCard[];
+  readonly knightsPlayed: number;
+  /** Publicly visible victory points (ports, citadels, longest route, largest army). */
   readonly victoryPoints: number;
   readonly stats: PlayerStats;
+  /** Populated by multiplayer state filtering when rival hands are masked. */
+  readonly publicResourceCount?: number;
+  readonly publicManeuverCount?: number;
+}
+
+export interface TradeOffer {
+  readonly id: string;
+  readonly fromPlayerId: string;
+  /** null = broadcast to all rivals; string = targeted at one rival */
+  readonly toPlayerId: string | null;
+  readonly offering: ResourceHand;
+  readonly requesting: ResourceHand;
+  readonly rejectedByPlayerIds: readonly string[];
+  readonly isCounter: boolean;
+  readonly turnOwnerId: string;
 }
 
 export interface DiceRoll {
@@ -130,14 +184,27 @@ export interface GameState {
   readonly setupStep: SetupStep | null;
   readonly setupPendingVertexId: string | null;
   readonly turnNumber: number;
+  /** Monotonically increasing turn counter incremented every time endTurn runs. */
+  readonly turnSequence: number;
   readonly totalRolls: number;
   readonly lastRoll: DiceRoll | null;
   readonly roads: Readonly<Record<string, string>>;
   readonly buildings: Readonly<Record<string, Building>>;
   readonly pendingStealVictimIds: readonly string[];
+  /** Exposed only to El Vigía during targeted robbery, masked otherwise. */
+  readonly robberInspectableResources?: Readonly<Record<string, readonly ResourceType[]>>;
+  readonly activeTradeOffer: TradeOffer | null;
+  readonly nextTradeId: number;
+  readonly maneuverDeck: readonly ManeuverCardType[];
+  readonly maneuverPlayedThisTurn: boolean;
+  readonly freeRoadsRemaining: number;
+  readonly returnPhaseAfterRobber: 'ROLL_DICE' | 'MAIN_ACTION';
+  readonly longestRoadOwnerId: string | null;
+  readonly longestRoadLength: number;
+  readonly largestArmyOwnerId: string | null;
+  readonly largestArmySize: number;
   readonly winnerId: string | null;
   readonly victoryTarget: number;
   readonly logs: readonly TurnLogEntry[];
   readonly nextLogId: number;
 }
-

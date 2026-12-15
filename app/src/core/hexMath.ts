@@ -4,6 +4,8 @@ import type {
   GameBoard,
   HexTile,
   Point2D,
+  Port,
+  ResourceType,
   TerrainType,
   Vertex,
 } from './types.ts';
@@ -379,8 +381,59 @@ function assignNumberTokens(
   return assignTokensWithBacktracking(resourceHexes, rng);
 }
 
+const PORT_SPECS: readonly { readonly ratio: 2 | 3; readonly resource: ResourceType | null }[] = [
+  { ratio: 3, resource: null },
+  { ratio: 3, resource: null },
+  { ratio: 3, resource: null },
+  { ratio: 3, resource: null },
+  { ratio: 2, resource: 'wood' },
+  { ratio: 2, resource: 'brick' },
+  { ratio: 2, resource: 'sheep' },
+  { ratio: 2, resource: 'wheat' },
+  { ratio: 2, resource: 'ore' },
+];
+
+export function generatePorts(
+  edges: readonly Edge[],
+  verticesById: Readonly<Record<string, Vertex>>,
+  rng: () => number,
+): Port[] {
+  const coastalEdges = edges
+    .filter((edge) => edge.adjacentHexIds.length === 1)
+    .map((edge) => {
+      const vA = verticesById[edge.vertexIds[0]];
+      const vB = verticesById[edge.vertexIds[1]];
+      const pA = latticeToPixel(vA.u, vA.v, 1);
+      const pB = latticeToPixel(vB.u, vB.v, 1);
+      const midX = (pA.x + pB.x) / 2;
+      const midY = (pA.y + pB.y) / 2;
+      return {
+        edge,
+        angle: Math.atan2(midY, midX),
+      };
+    })
+    .sort((a, b) => a.angle - b.angle);
+
+  if (coastalEdges.length < PORT_SPECS.length) {
+    return [];
+  }
+
+  const shuffledSpecs = shuffle(PORT_SPECS, rng);
+  return shuffledSpecs.map((spec, idx) => {
+    const coastalIndex = Math.floor((idx * coastalEdges.length) / PORT_SPECS.length);
+    const chosen = coastalEdges[coastalIndex].edge;
+    return {
+      id: `port:${chosen.id}`,
+      edgeId: chosen.id,
+      vertexIds: chosen.vertexIds,
+      ratio: spec.ratio,
+      resource: spec.resource,
+    };
+  });
+}
+
 /**
- * Generates a randomized radius-2 Catan board (19 hexes, 54 vertices, 72 edges)
+ * Generates a randomized radius-2 Catan board (19 hexes, 54 vertices, 72 edges, 9 ports)
  * with the robber on the desert and no adjacent red numbers (6 or 8).
  */
 export function generateBoard(rng: () => number = Math.random): GameBoard {
@@ -429,11 +482,14 @@ export function generateBoard(rng: () => number = Math.random): GameBoard {
     edgesById[edge.id] = edge;
   }
 
+  const ports = generatePorts(topology.edges, verticesById, rng);
+
   return {
     radius: BOARD_RADIUS,
     hexes,
     vertices: topology.vertices,
     edges: topology.edges,
+    ports,
     hexesById,
     verticesById,
     edgesById,

@@ -18,70 +18,103 @@ export function ResourceIcon({
       aria-hidden="true"
       className="resource-svg-icon"
     >
+      {/* Teca (Selva tropical) */}
       {resource === 'wood' && (
-        <g fill={color}>
-          <polygon points="-9,6 -3,-6 3,6" opacity={0.78} />
-          <polygon points="-1,7 5,-5 11,7" opacity={0.78} />
-          <polygon points="-5,8 1,-10 7,8" />
-          <rect x="-0.5" y="8" width="3" height="3.5" rx="0.8" fill="#14532d" />
+        <g>
+          <path
+            d="M 0 -10 C 6 -7, 9 -1, 5 5 C 2 7, -2 7, -5 5 C -9 -1, -6 -7, 0 -10 Z"
+            fill={color}
+          />
+          <path
+            d="M -6 1 C -9 -2, -11 2, -8 6 L -2 5 Z"
+            fill="#10b981"
+            opacity={0.85}
+          />
+          <path
+            d="M 6 1 C 9 -2, 11 2, 8 6 L 2 5 Z"
+            fill="#10b981"
+            opacity={0.85}
+          />
+          <rect x="-1.4" y="4" width="2.8" height="7" rx="1" fill="#064e3b" />
         </g>
       )}
 
+      {/* Piedra Volcánica (Cantera terracota/cobre) */}
       {resource === 'brick' && (
-        <g fill={color} stroke="#431407" strokeWidth="0.9">
-          <rect x="-10" y="2" width="9.5" height="5" rx="1" />
-          <rect x="0.5" y="2" width="9.5" height="5" rx="1" />
-          <rect x="-4.8" y="-4" width="9.6" height="5" rx="1" />
-          <rect x="-9" y="-9.5" width="8" height="4.5" rx="1" opacity={0.9} />
-          <rect x="0.5" y="-9.5" width="8" height="4.5" rx="1" opacity={0.9} />
+        <g>
+          <polygon
+            points="-10,6 -7,-5 1,-9 9,-4 10,6 2,9 -6,9"
+            fill={color}
+            stroke="#7c2d12"
+            strokeWidth="1.1"
+          />
+          <polygon points="-7,-5 1,-9 2,-1 -5,1" fill="#fed7aa" opacity={0.45} />
+          <path
+            d="M -3 5 L 1 0 L 6 3"
+            fill="none"
+            stroke="#fb7185"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+          />
         </g>
       )}
 
+      {/* Cáñamo (Pradera / Fibra botánica) */}
       {resource === 'sheep' && (
         <g fill={color}>
-          <circle cx="-4" cy="-1" r="4.2" />
-          <circle cx="2" cy="-3" r="4.8" />
-          <circle cx="6.5" cy="0" r="4" />
-          <circle cx="1" cy="2" r="4.5" />
-          <circle cx="-8.2" cy="1" r="2.5" fill="#1e293b" />
           <line
-            x1="-2.5"
-            y1="5"
-            x2="-2.5"
-            y2="9"
-            stroke="#1e293b"
+            x1="0"
+            y1="10"
+            x2="0"
+            y2="-4"
+            stroke="#365314"
             strokeWidth="1.8"
             strokeLinecap="round"
           />
-          <line
-            x1="4"
-            y1="5"
-            x2="4"
-            y2="9"
-            stroke="#1e293b"
-            strokeWidth="1.8"
-            strokeLinecap="round"
-          />
+          <ellipse cx="0" cy="-6" rx="2.1" ry="5" />
+          <ellipse cx="-5" cy="-2.5" rx="1.9" ry="4.5" transform="rotate(-48 -5 -2.5)" />
+          <ellipse cx="5" cy="-2.5" rx="1.9" ry="4.5" transform="rotate(48 5 -2.5)" />
+          <ellipse cx="-6.2" cy="3" rx="1.6" ry="3.8" transform="rotate(-76 -6.2 3)" />
+          <ellipse cx="6.2" cy="3" rx="1.6" ry="3.8" transform="rotate(76 6.2 3)" />
         </g>
       )}
 
+      {/* Especias (Plantación dorada / Ámbar) */}
       {resource === 'wheat' && (
-        <g stroke={color} strokeWidth="1.7" strokeLinecap="round" fill={color}>
-          <line x1="0" y1="9.5" x2="0" y2="-8.5" />
-          <ellipse cx="-3.3" cy="-4" rx="2" ry="3.2" transform="rotate(-28 -3.3 -4)" />
-          <ellipse cx="3.3" cy="-4" rx="2" ry="3.2" transform="rotate(28 3.3 -4)" />
-          <ellipse cx="-3.6" cy="1.5" rx="2" ry="3.2" transform="rotate(-32 -3.6 1.5)" />
-          <ellipse cx="3.6" cy="1.5" rx="2" ry="3.2" transform="rotate(32 3.6 1.5)" />
-          <ellipse cx="0" cy="-9" rx="1.9" ry="3" />
+        <g>
+          <circle cx="0" cy="0" r="3" fill="#fde68a" />
+          {[0, 60, 120, 180, 240, 300].map((deg) => (
+            <ellipse
+              key={deg}
+              cx="0"
+              cy="-6.8"
+              rx="2.2"
+              ry="4.2"
+              fill={color}
+              stroke="#92400e"
+              strokeWidth="0.7"
+              transform={`rotate(${deg})`}
+            />
+          ))}
         </g>
       )}
 
+      {/* Obsidiana (Cristal volcánico gris pizarra/violeta) */}
       {resource === 'ore' && (
         <g>
-          <polygon points="-11,8 -2.5,-9 6,8" fill="#94a3b8" />
-          <polygon points="-2.5,-9 1.2,-2 -1.8,-1 -4,-2.8 -6,-1.8" fill="#f8fafc" />
-          <polygon points="-0.5,8 6,-5 12,8" fill="#cbd5e1" />
-          <polygon points="6,-5 8.8,0 6.5,0.8 4.8,-0.6 3.5,0.2" fill="#ffffff" />
+          <polygon
+            points="-6,9 -9,-1 -2,-10 5,-3 4,9"
+            fill="#6d28d9"
+            stroke="#ddd6fe"
+            strokeWidth="1"
+          />
+          <polygon points="-2,-10 -5,0 0,9 4,9 5,-3" fill="#475569" opacity={0.78} />
+          <polygon points="-2,-10 1,-2 -4,-1" fill="#ede9fe" opacity={0.7} />
+          <polygon
+            points="2,9 5,-1 10,-5 11,6 6,9"
+            fill={color}
+            opacity={0.85}
+          />
         </g>
       )}
     </svg>

@@ -1,0 +1,87 @@
+import type { CaptainId } from '../../app/src/core/captains.ts';
+import type {
+  GameState,
+  ResourceHand,
+  ResourceType,
+} from '../../app/src/core/types.ts';
+
+export type ClientGameAction =
+  | { readonly type: 'place_setup_settlement'; readonly vertexId: string }
+  | { readonly type: 'place_setup_road'; readonly edgeId: string }
+  | { readonly type: 'roll_dice' }
+  | {
+      readonly type: 'move_robber';
+      readonly hexId: string;
+      readonly victimId?: string;
+      readonly chosenResource?: ResourceType;
+    }
+  | {
+      readonly type: 'steal_from_victim';
+      readonly victimId: string;
+      readonly chosenResource?: ResourceType;
+    }
+  | {
+      readonly type: 'build_road';
+      readonly edgeId: string;
+      readonly waivedResource?: 'wood' | 'brick';
+    }
+  | { readonly type: 'build_settlement'; readonly vertexId: string }
+  | { readonly type: 'build_city'; readonly vertexId: string }
+  | { readonly type: 'buy_maneuver' }
+  | {
+      readonly type: 'play_maneuver';
+      readonly cardId: string;
+      readonly resources?: readonly [ResourceType, ResourceType];
+      readonly resource?: ResourceType;
+    }
+  | {
+      readonly type: 'trade_bank';
+      readonly giveResource: ResourceType;
+      readonly receiveResource: ResourceType;
+    }
+  | { readonly type: 'redeem_tide'; readonly receiveResource: ResourceType }
+  | {
+      readonly type: 'PROPOSE_PLAYER_TRADE';
+      readonly toPlayerId: string | null;
+      readonly offering: ResourceHand;
+      readonly requesting: ResourceHand;
+    }
+  | { readonly type: 'ACCEPT_PLAYER_TRADE' }
+  | { readonly type: 'REJECT_PLAYER_TRADE' }
+  | {
+      readonly type: 'COUNTER_PLAYER_TRADE';
+      readonly offering: ResourceHand;
+      readonly requesting: ResourceHand;
+    }
+  | { readonly type: 'end_turn' };
+
+export interface RoomPlayerInfo {
+  readonly id: string;
+  readonly name: string;
+  readonly color: string;
+  readonly captainId: CaptainId;
+  readonly connected: boolean;
+  readonly isHost: boolean;
+}
+
+export interface RoomSnapshot {
+  readonly code: string;
+  readonly hostPlayerId: string;
+  readonly maxPlayers: 3 | 4;
+  readonly started: boolean;
+  readonly players: readonly RoomPlayerInfo[];
+}
+
+export interface SessionJoinPayload {
+  readonly room: RoomSnapshot;
+  readonly playerId: string;
+  readonly sessionToken: string;
+  readonly reconnected: boolean;
+  readonly gameState: GameState | null;
+}
+
+export interface RoomCallbackResult<T = RoomSnapshot> {
+  readonly ok: boolean;
+  readonly data?: T;
+  readonly error?: string;
+}

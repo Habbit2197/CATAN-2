@@ -3,8 +3,10 @@ import type { ResourceType } from '../core/types.ts';
 export interface ResourceMeta {
   readonly type: ResourceType;
   readonly label: string;
+  readonly terrainLabel: string;
   readonly shortLabel: string;
   readonly color: string;
+  readonly accentDark: string;
   readonly bg: string;
   readonly border: string;
 }
@@ -12,43 +14,53 @@ export interface ResourceMeta {
 export const RESOURCE_META: Readonly<Record<ResourceType, ResourceMeta>> = {
   wood: {
     type: 'wood',
-    label: 'Madera',
-    shortLabel: 'Mad',
-    color: '#4ade80',
-    bg: 'rgba(22, 101, 52, 0.55)',
-    border: 'rgba(74, 222, 128, 0.42)',
+    label: 'Teca',
+    terrainLabel: 'Selva',
+    shortLabel: 'Teca',
+    color: '#34d399',
+    accentDark: '#064e3b',
+    bg: 'rgba(6, 78, 59, 0.72)',
+    border: 'rgba(52, 211, 153, 0.45)',
   },
   brick: {
     type: 'brick',
-    label: 'Arcilla',
-    shortLabel: 'Arc',
+    label: 'Piedra Volcánica',
+    terrainLabel: 'Cantera',
+    shortLabel: 'Piedra',
     color: '#fb923c',
-    bg: 'rgba(154, 52, 18, 0.55)',
-    border: 'rgba(251, 146, 60, 0.45)',
+    accentDark: '#7c2d12',
+    bg: 'rgba(124, 45, 18, 0.72)',
+    border: 'rgba(251, 146, 60, 0.48)',
   },
   sheep: {
     type: 'sheep',
-    label: 'Lana',
-    shortLabel: 'Lan',
-    color: '#bef264',
-    bg: 'rgba(77, 124, 15, 0.55)',
-    border: 'rgba(190, 242, 100, 0.42)',
+    label: 'Cáñamo',
+    terrainLabel: 'Pradera',
+    shortLabel: 'Cáñamo',
+    color: '#a3e635',
+    accentDark: '#365314',
+    bg: 'rgba(63, 98, 18, 0.7)',
+    border: 'rgba(163, 230, 53, 0.45)',
   },
   wheat: {
     type: 'wheat',
-    label: 'Trigo',
-    shortLabel: 'Tri',
-    color: '#facc15',
-    bg: 'rgba(161, 98, 7, 0.55)',
-    border: 'rgba(250, 204, 21, 0.45)',
+    label: 'Especias',
+    terrainLabel: 'Plantación',
+    shortLabel: 'Especias',
+    color: '#fbbf24',
+    accentDark: '#78350f',
+    bg: 'rgba(146, 64, 14, 0.72)',
+    border: 'rgba(251, 191, 36, 0.48)',
   },
   ore: {
     type: 'ore',
-    label: 'Mineral',
-    shortLabel: 'Min',
-    color: '#cbd5e1',
-    bg: 'rgba(71, 85, 105, 0.6)',
-    border: 'rgba(203, 213, 225, 0.42)',
+    label: 'Obsidiana',
+    terrainLabel: 'Volcán',
+    shortLabel: 'Obsid.',
+    color: '#c4b5fd',
+    accentDark: '#2e1065',
+    bg: 'rgba(59, 41, 94, 0.76)',
+    border: 'rgba(196, 181, 253, 0.46)',
   },
 };
 

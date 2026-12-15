@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { DiceRoller } from './components/DiceRoller.tsx';
 import type { DiceRollResult } from './components/DiceRoller.tsx';
+import { GameCard } from './components/GameCard.tsx';
+import type { CostCardType, ManeuverKind } from './components/GameCard.tsx';
 import { HexBoard } from './components/HexBoard.tsx';
 import type {
   BoardSelection,
@@ -9,37 +11,84 @@ import type {
 } from './components/HexBoard.tsx';
 import { ResourceIcon } from './components/ResourceIcon.tsx';
 import { RESOURCE_META, RESOURCE_ORDER } from './components/resourceMeta.ts';
+import { IncomingTradeCard, TradeModal } from './components/TradeModal.tsx';
+import type { CounterPrefill } from './components/TradeModal.tsx';
 import {
-  BANK_TRADE_RATIO,
+  getNextPendingBotTradeResponder,
+  respondBotToTradeOffer,
+  stepBot,
+} from './core/botPlayer.ts';
+import { CAPTAIN_ORDER, CAPTAINS, getCaptainDef } from './core/captains.ts';
+import type { CaptainId } from './core/captains.ts';
+import {
+  acceptPlayerTrade,
   buildCity,
   buildRoad,
   buildSettlement,
+  buyManeuverCard,
+  canAfford,
   CITY_COST,
+  counterPlayerTrade,
   createGameState,
   DEFAULT_PLAYER_PRESETS,
   endTurn,
   getActivePlayer,
+  getCartographerWaivedOptions,
+  getEffectiveCityCost,
   getLegalCityVertices,
   getLegalRoadEdges,
   getLegalRobberHexIds,
   getLegalSettlementVertices,
   getLegalSetupRoadEdges,
   getLegalSetupSettlementVertices,
+  getPlayableManeuverCards,
+  getPlayerTradeRatios,
   getTotalResourceCards,
   getTradeableBankResources,
+  MANEUVER_COST,
   moveRobber,
   placeSetupRoad,
   placeSetupSettlement,
+  playManeuverCard,
+  proposePlayerTrade,
+  redeemTideTokens,
+  rejectPlayerTrade,
   ROAD_COST,
   rollDice,
   SETTLEMENT_COST,
   stealFromVictim,
+  TIDE_TRADE_COST,
+  TRADE_ACTION_TYPES,
   tradeWithBank,
 } from './core/gameEngine.ts';
 import type { ResourceCost } from './core/gameEngine.ts';
 import { generateBoard } from './core/hexMath.ts';
-import type { GameState, PlayerConfig, ResourceType } from './core/types.ts';
+import type {
+  GameState,
+  ManeuverCard,
+  ManeuverCardType,
+  PlayerConfig,
+  ResourceType,
+  TradeOffer,
+} from './core/types.ts';
+import { useMultiplayerGame } from './hooks/useMultiplayerGame.ts';
+import type { MultiplayerGameAction } from './hooks/useMultiplayerGame.ts';
+import {
+  isSoundMuted,
+  playBuildCitadel,
+  playBuildPort,
+  playBuildRoad,
+  playCardFlip,
+  playCorsairAlert,
+  playDiceRoll,
+  playTradeConfirm,
+  playVictoryFanfare,
+  toggleSoundMuted,
+  triggerHaptic,
+} from './utils/soundEffects.ts';
 import './App.css';
+
+type PlayMode = 'pass_and_play' | 'vs_bots' | 'online';
 
 interface BuildActionDef {
   readonly id: Exclude<BuildMode, null>;
@@ -51,33 +100,89 @@ interface BuildActionDef {
 const BUILD_ACTIONS: readonly BuildActionDef[] = [
   {
     id: 'road',
-    label: 'Construir Camino',
-    shortLabel: 'Camino',
+    label: 'Trazar Ruta Marítima',
+    shortLabel: 'Ruta',
     cost: ROAD_COST,
   },
   {
     id: 'settlement',
-    label: 'Construir Poblado',
-    shortLabel: 'Poblado',
+    label: 'Fundar Puerto',
+    shortLabel: 'Puerto',
     cost: SETTLEMENT_COST,
   },
   {
     id: 'city',
-    label: 'Mejorar a Ciudad',
-    shortLabel: 'Ciudad',
+    label: 'Erigir Ciudadela',
+    shortLabel: 'Ciudadela',
     cost: CITY_COST,
   },
 ];
 
+const COST_CARD_ORDER: readonly CostCardType[] = [
+  'route',
+  'port',
+  'citadel',
+  'maneuver',
+];
+
+const FAN_LAYOUT: readonly {
+  readonly rotateDeg: number;
+  readonly offsetY: number;
+}[] = [
+  { rotateDeg: -7, offsetY: 7 },
+  { rotateDeg: -3.5, offsetY: 2.5 },
+  { rotateDeg: 0, offsetY: 0 },
+  { rotateDeg: 3.5, offsetY: 2.5 },
+  { rotateDeg: 7, offsetY: 7 },
+];
+
+function mapCardTypeToVisual(type: ManeuverCardType): ManeuverKind {
+  switch (type) {
+    case 'knight':
+      return 'corsair';
+    case 'road_building':
+      return 'tradewind';
+    case 'year_of_plenty':
+    case 'monopoly':
+      return 'chart';
+    case 'victory_point':
+      return 'expedition';
+  }
+}
+
+const MANEUVER_TITLES: Readonly<Record<ManeuverCardType, string>> = {
+  knight: 'Vigía (Corsario)',
+  victory_point: 'Gran Expedición (+1 PV)',
+  road_building: 'Construcción de Rutas (2 gratis)',
+  year_of_plenty: 'Abundancia (+2 recursos)',
+  monopoly: 'Monopolio',
+};
+
+function nextCaptain(current: CaptainId): CaptainId {
+  const idx = CAPTAIN_ORDER.indexOf(current);
+  return CAPTAIN_ORDER[(idx + 1) % CAPTAIN_ORDER.length];
+}
+
 function StartScreen({
-  onStartGame,
+  mp,
+  onStartLocal,
 }: {
-  readonly onStartGame: (players: readonly PlayerConfig[]) => void;
+  readonly mp: ReturnType<typeof useMultiplayerGame>;
+  readonly onStartLocal: (players: readonly PlayerConfig[]) => void;
 }) {
+  const [playMode, setPlayMode] = useState<PlayMode>('vs_bots');
   const [playerCount, setPlayerCount] = useState<3 | 4>(4);
   const [playerConfigs, setPlayerConfigs] = useState<PlayerConfig[]>(() =>
-    DEFAULT_PLAYER_PRESETS.map((p) => ({ ...p })),
+    DEFAULT_PLAYER_PRESETS.map((p, idx) => ({
+      ...p,
+      captainId: CAPTAIN_ORDER[idx % CAPTAIN_ORDER.length],
+    })),
   );
+
+  // Online fields
+  const [onlineName, setOnlineName] = useState('Elena');
+  const [onlineCaptain, setOnlineCaptain] = useState<CaptainId>('cartographer');
+  const [joinCode, setJoinCode] = useState('');
 
   const activeConfigs = playerConfigs.slice(0, playerCount);
 
@@ -87,25 +192,179 @@ function StartScreen({
     );
   };
 
-  const handleSubmit = (event: React.FormEvent) => {
+  const handleCycleCaptain = (index: number) => {
+    setPlayerConfigs((prev) =>
+      prev.map((cfg, idx) =>
+        idx === index
+          ? {
+              ...cfg,
+              captainId: nextCaptain(
+                cfg.captainId ?? CAPTAIN_ORDER[idx % CAPTAIN_ORDER.length],
+              ),
+            }
+          : cfg,
+      ),
+    );
+  };
+
+  const handleSubmitLocal = (event: React.FormEvent) => {
     event.preventDefault();
-    onStartGame(
+    onStartLocal(
       activeConfigs.map((cfg, idx) => ({
         ...cfg,
-        name: cfg.name.trim() || `Jugador ${idx + 1}`,
+        name:
+          playMode === 'vs_bots' && idx > 0
+            ? `${cfg.name.trim() || `Bot ${idx}`} (IA)`
+            : cfg.name.trim() || `Navegante ${idx + 1}`,
+        isBot: playMode === 'vs_bots' && idx > 0,
+        captainId: cfg.captainId ?? CAPTAIN_ORDER[idx % CAPTAIN_ORDER.length],
       })),
     );
   };
 
+  // Online Lobby View
+  if (mp.room && !mp.room.started) {
+    const isHost = mp.room.hostPlayerId === mp.playerId;
+    const canStart = mp.room.players.length >= 3 && mp.room.players.length <= 4;
+    const myLobbyPlayer = mp.room.players.find((p) => p.id === mp.playerId);
+
+    return (
+      <div className="start-shell">
+        <div className="start-card">
+          <div className="start-badge">
+            Sala Online · {mp.connected ? 'Conectado' : 'Reconectando'}
+          </div>
+          <h1 className="start-title">Código: {mp.room.code}</h1>
+          <p className="start-subtitle">
+            Comparte el código ({mp.room.players.length}/{mp.room.maxPlayers} navegantes) y
+            elige tu Capitán antes de zarpar.
+          </p>
+
+          <div className="start-players-list">
+            {mp.room.players.map((p) => {
+              const cap = getCaptainDef(p.captainId);
+              return (
+                <div key={p.id} className="start-player-row">
+                  <span
+                    className="start-player-dot"
+                    style={{ backgroundColor: p.color }}
+                    aria-hidden="true"
+                  />
+                  <strong className="lobby-player-name">{p.name}</strong>
+                  <span
+                    className="captain-pill-badge"
+                    style={{ borderColor: cap.accentColor, color: cap.accentColor }}
+                  >
+                    {cap.name}
+                  </span>
+                  <span className="lobby-tags">
+                    {p.isHost ? 'Host' : ''}
+                    {p.id === mp.playerId ? ' (Tú)' : ''}
+                    {!p.connected ? ' · Offline' : ''}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+
+          {myLobbyPlayer && (
+            <div className="captain-selector-box">
+              <span className="trade-label">Elige tu Capitán:</span>
+              <div className="captain-grid">
+                {CAPTAIN_ORDER.map((cId) => {
+                  const cap = CAPTAINS[cId];
+                  const selected = myLobbyPlayer.captainId === cId;
+                  return (
+                    <button
+                      key={cId}
+                      type="button"
+                      className={`captain-option-btn ${selected ? 'is-selected' : ''}`}
+                      style={
+                        selected ? { borderColor: cap.accentColor } : undefined
+                      }
+                      onClick={() => void mp.selectCaptain(cId)}
+                    >
+                      <strong style={{ color: cap.accentColor }}>{cap.name}</strong>
+                      <small>{cap.shortBadge}</small>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="captain-preview-desc">
+                {getCaptainDef(myLobbyPlayer.captainId).description}
+              </p>
+            </div>
+          )}
+
+          {mp.error && <div className="error-banner">{mp.error}</div>}
+
+          <div className="victory-actions">
+            {isHost ? (
+              <button
+                type="button"
+                className="primary-cta-btn cta-roll"
+                disabled={!canStart}
+                onClick={() => void mp.startGame()}
+              >
+                {canStart ? 'Iniciar partida' : 'Esperando (mín. 3)'}
+              </button>
+            ) : (
+              <button type="button" className="primary-cta-btn cta-waiting" disabled>
+                Esperando al anfitrión...
+              </button>
+            )}
+            <button
+              type="button"
+              className="top-btn victory-secondary-btn"
+              onClick={mp.leaveRoom}
+            >
+              Salir
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const previewCaptain = getCaptainDef(
+    activeConfigs[0]?.captainId ?? CAPTAIN_ORDER[0],
+  );
+
   return (
     <div className="start-shell">
-      <form className="start-card" onSubmit={handleSubmit}>
-        <div className="start-badge">Pasa y juega · Local</div>
-        <h1 className="start-title">Catan Digital</h1>
-        <p className="start-subtitle">
-          Elige el número de jugadores para generar la isla e iniciar la colocación
-          por turnos.
-        </p>
+      <div className="start-card">
+        <div className="start-badge">Archipiélago Volcánico</div>
+        <h1 className="start-title">Islas de Obsidiana</h1>
+
+        <div className="mode-tabs" role="tablist" aria-label="Modo de juego">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={playMode === 'vs_bots'}
+            className={`mode-tab ${playMode === 'vs_bots' ? 'is-active' : ''}`}
+            onClick={() => setPlayMode('vs_bots')}
+          >
+            Vs Bots (IA)
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={playMode === 'pass_and_play'}
+            className={`mode-tab ${playMode === 'pass_and_play' ? 'is-active' : ''}`}
+            onClick={() => setPlayMode('pass_and_play')}
+          >
+            Pasa y Juega
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={playMode === 'online'}
+            className={`mode-tab ${playMode === 'online' ? 'is-active' : ''}`}
+            onClick={() => setPlayMode('online')}
+          >
+            Online
+          </button>
+        </div>
 
         <div className="count-selector" role="group" aria-label="Número de jugadores">
           <button
@@ -113,166 +372,383 @@ function StartScreen({
             className={`count-btn ${playerCount === 3 ? 'is-active' : ''}`}
             onClick={() => setPlayerCount(3)}
           >
-            3 Jugadores
+            3 Navegantes
           </button>
           <button
             type="button"
             className={`count-btn ${playerCount === 4 ? 'is-active' : ''}`}
             onClick={() => setPlayerCount(4)}
           >
-            4 Jugadores
+            4 Navegantes
           </button>
         </div>
 
-        <div className="start-players-list">
-          {activeConfigs.map((cfg, idx) => (
-            <label key={cfg.id ?? idx} className="start-player-row">
-              <span
-                className="start-player-dot"
-                style={{ backgroundColor: cfg.color }}
-                aria-hidden="true"
-              />
-              <span className="start-player-index">J{idx + 1}</span>
+        {playMode === 'online' ? (
+          <div className="online-panel">
+            {mp.savedSession && (
+              <button
+                type="button"
+                className="reconnect-banner"
+                onClick={() => void mp.resumeSavedSession()}
+              >
+                Reconectar a sala <strong>{mp.savedSession.roomCode}</strong> como{' '}
+                {mp.savedSession.playerName}
+              </button>
+            )}
+
+            <label className="start-player-row">
+              <span className="start-player-index">Tú</span>
               <input
                 type="text"
                 maxLength={16}
-                value={cfg.name}
-                onChange={(e) => handleNameChange(idx, e.target.value)}
-                placeholder={`Jugador ${idx + 1}`}
+                value={onlineName}
+                onChange={(e) => setOnlineName(e.target.value)}
+                placeholder="Tu nombre"
                 className="start-player-input"
               />
             </label>
-          ))}
-        </div>
 
-        <div className="start-rules-note">
-          <span>Colocación 1-2-3{playerCount === 4 ? '-4' : ''} / {playerCount === 4 ? '4-' : ''}3-2-1</span>
-          <span>·</span>
-          <span>10 PV para ganar</span>
-          <span>·</span>
-          <span>Banca 4:1</span>
-        </div>
+            <div className="captain-selector-box">
+              <span className="trade-label">Tu Capitán inicial:</span>
+              <div className="captain-grid">
+                {CAPTAIN_ORDER.map((cId) => {
+                  const cap = CAPTAINS[cId];
+                  const selected = onlineCaptain === cId;
+                  return (
+                    <button
+                      key={cId}
+                      type="button"
+                      className={`captain-option-btn ${selected ? 'is-selected' : ''}`}
+                      style={
+                        selected ? { borderColor: cap.accentColor } : undefined
+                      }
+                      onClick={() => setOnlineCaptain(cId)}
+                    >
+                      <strong style={{ color: cap.accentColor }}>{cap.name}</strong>
+                      <small>{cap.shortBadge}</small>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
-        <button type="submit" className="primary-cta-btn cta-roll start-submit-btn">
-          Empezar partida
-        </button>
-      </form>
+            {mp.error && <div className="error-banner">{mp.error}</div>}
+
+            <button
+              type="button"
+              className="primary-cta-btn cta-roll"
+              disabled={mp.connecting}
+              onClick={() =>
+                void mp.createRoom(onlineName, playerCount, onlineCaptain)
+              }
+            >
+              {mp.connecting ? 'Conectando...' : `Crear sala (${playerCount} jug.)`}
+            </button>
+
+            <div className="join-row">
+              <input
+                type="text"
+                maxLength={4}
+                value={joinCode}
+                onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                placeholder="ABCD"
+                className="code-input"
+                aria-label="Código de sala de 4 letras"
+              />
+              <button
+                type="button"
+                className="top-btn join-btn"
+                disabled={mp.connecting || joinCode.trim().length !== 4}
+                onClick={() => void mp.joinRoom(joinCode, onlineName)}
+              >
+                Unirse
+              </button>
+            </div>
+          </div>
+        ) : (
+          <form className="local-start-form" onSubmit={handleSubmitLocal}>
+            <div className="start-players-list">
+              {activeConfigs.map((cfg, idx) => {
+                const capId =
+                  cfg.captainId ?? CAPTAIN_ORDER[idx % CAPTAIN_ORDER.length];
+                const cap = getCaptainDef(capId);
+                return (
+                  <div key={cfg.id ?? idx} className="start-player-row">
+                    <span
+                      className="start-player-dot"
+                      style={{ backgroundColor: cfg.color }}
+                      aria-hidden="true"
+                    />
+                    <span className="start-player-index">
+                      {playMode === 'vs_bots' && idx > 0 ? 'IA' : `J${idx + 1}`}
+                    </span>
+                    <input
+                      type="text"
+                      maxLength={16}
+                      value={cfg.name}
+                      onChange={(e) => handleNameChange(idx, e.target.value)}
+                      placeholder={`Navegante ${idx + 1}`}
+                      className="start-player-input"
+                    />
+                    <button
+                      type="button"
+                      className="captain-cycle-btn"
+                      style={{ borderColor: cap.accentColor, color: cap.accentColor }}
+                      onClick={() => handleCycleCaptain(idx)}
+                      title={`${cap.name}: ${cap.description}`}
+                    >
+                      {cap.name}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="captain-preview-box">
+              <strong style={{ color: previewCaptain.accentColor }}>
+                {previewCaptain.name}:
+              </strong>{' '}
+              <span>{previewCaptain.description}</span>
+            </div>
+
+            <button type="submit" className="primary-cta-btn cta-roll start-submit-btn">
+              Empezar travesía
+            </button>
+          </form>
+        )}
+      </div>
     </div>
   );
 }
 
-function BankTradeModal({
-  resources,
-  onTrade,
+function CardAndManeuverModal({
+  state,
+  viewerPlayer,
+  isMyTurn,
+  onBuyManeuver,
+  onPlayManeuver,
   onClose,
 }: {
-  readonly resources: GameState['players'][number]['resources'];
-  readonly onTrade: (give: ResourceType, receive: ResourceType) => void;
+  readonly state: GameState;
+  readonly viewerPlayer: GameState['players'][number];
+  readonly isMyTurn: boolean;
+  readonly onBuyManeuver: () => void;
+  readonly onPlayManeuver: (
+    card: ManeuverCard,
+    options?: {
+      readonly resources?: readonly [ResourceType, ResourceType];
+      readonly resource?: ResourceType;
+    },
+  ) => void;
   readonly onClose: () => void;
 }) {
-  const tradeable = getTradeableBankResources(resources);
-  const [giveResource, setGiveResource] = useState<ResourceType>(
-    tradeable[0] ?? 'wood',
+  const [previewFlipped, setPreviewFlipped] = useState(false);
+  const [pickingForCard, setPickingForCard] = useState<ManeuverCard | null>(null);
+  const [pickResA, setPickResA] = useState<ResourceType>('wood');
+  const [pickResB, setPickResB] = useState<ResourceType>('ore');
+
+  const canBuy =
+    isMyTurn &&
+    state.phase === 'MAIN_ACTION' &&
+    state.maneuverDeck.length > 0 &&
+    canAfford(viewerPlayer.resources, MANEUVER_COST);
+
+  const playableIds = new Set(
+    isMyTurn ? getPlayableManeuverCards(state).map((c) => c.id) : [],
   );
-  const [receiveResource, setReceiveResource] = useState<ResourceType>(() => {
-    const first = tradeable[0] ?? 'wood';
-    return RESOURCE_ORDER.find((r) => r !== first) ?? 'brick';
-  });
-
-  const handleSelectGive = (res: ResourceType) => {
-    setGiveResource(res);
-    if (receiveResource === res) {
-      const fallback = RESOURCE_ORDER.find((r) => r !== res);
-      if (fallback) {
-        setReceiveResource(fallback);
-      }
-    }
-  };
-
-  const canConfirm =
-    resources[giveResource] >= BANK_TRADE_RATIO &&
-    giveResource !== receiveResource;
+  const ownedUnplayed = viewerPlayer.maneuverCards.filter((c) => !c.played);
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div
-        className="modal-card"
+        className="modal-card cards-modal"
         role="dialog"
         aria-modal="true"
-        aria-label="Intercambio 4:1 con la banca"
+        aria-label="Cartas de costes y maniobras"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
-          <h2>Comercio con la Banca (4:1)</h2>
+          <h2>Maniobras ({state.maneuverDeck.length} en mazo)</h2>
           <button
             type="button"
             className="log-close-btn"
             onClick={onClose}
-            aria-label="Cerrar comercio"
+            aria-label="Cerrar cartas"
           >
             ✕
           </button>
         </div>
 
-        <div className="trade-section">
-          <span className="trade-label">Entregas {BANK_TRADE_RATIO} cartas de:</span>
-          <div className="trade-options">
-            {RESOURCE_ORDER.map((res) => {
-              const meta = RESOURCE_META[res];
-              const available = resources[res];
-              const enabled = available >= BANK_TRADE_RATIO;
-              const selected = giveResource === res;
+        <div className="cards-modal-section">
+          <div className="maneuver-buy-row">
+            <span className="trade-label">
+              Tu mano ({ownedUnplayed.length}) · Gran Vigía: {viewerPlayer.knightsPlayed}/3
+            </span>
+            <button
+              type="button"
+              className="top-btn flip-toggle-btn"
+              disabled={!canBuy}
+              onClick={onBuyManeuver}
+            >
+              Comprar Maniobra (1 Cáñ · 1 Esp · 1 Obs)
+            </button>
+          </div>
 
-              return (
+          {ownedUnplayed.length > 0 ? (
+            <div className="owned-maneuver-list">
+              {ownedUnplayed.map((card) => {
+                const canPlay = playableIds.has(card.id);
+                const sameTurnLocked = card.boughtOnTurn >= state.turnSequence;
+                return (
+                  <div key={card.id} className="owned-maneuver-item">
+                    <GameCard
+                      variant="maneuver"
+                      maneuverKind={mapCardTypeToVisual(card.type)}
+                      flipped
+                      size="sm"
+                    />
+                    <span className="owned-maneuver-name">
+                      {MANEUVER_TITLES[card.type]}
+                    </span>
+                    {card.type !== 'victory_point' ? (
+                      <button
+                        type="button"
+                        className="top-btn"
+                        disabled={!canPlay}
+                        onClick={() => {
+                          if (
+                            card.type === 'year_of_plenty' ||
+                            card.type === 'monopoly'
+                          ) {
+                            setPickingForCard(card);
+                          } else {
+                            onPlayManeuver(card);
+                            onClose();
+                          }
+                        }}
+                      >
+                        {canPlay
+                          ? 'Jugar'
+                          : sameTurnLocked
+                            ? 'Próx. turno'
+                            : 'Bloqueada'}
+                      </button>
+                    ) : (
+                      <span className="vp-hidden-tag">Oculta (+1 PV)</span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="maneuver-showcase">
+              <div className="maneuver-controls">
+                <span className="trade-label">
+                  Toca la carta para voltear en 3D (dorso / anverso).
+                </span>
+                <button
+                  type="button"
+                  className="top-btn flip-toggle-btn"
+                  onClick={() => {
+                    playCardFlip();
+                    setPreviewFlipped((p) => !p);
+                  }}
+                >
+                  {previewFlipped ? 'Ver Dorso' : 'Voltear Carta'}
+                </button>
+              </div>
+              <div className="maneuver-card-stage">
+                <GameCard
+                  variant="maneuver"
+                  maneuverKind="corsair"
+                  flipped={previewFlipped}
+                  size="lg"
+                  onClick={() => {
+                    playCardFlip();
+                    setPreviewFlipped((p) => !p);
+                  }}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
+        {pickingForCard && (
+          <div className="maneuver-picker-box">
+            <strong>
+              {pickingForCard.type === 'year_of_plenty'
+                ? 'Elige 2 recursos de la reserva:'
+                : 'Elige el recurso a monopolizar:'}
+            </strong>
+            <div className="trade-options">
+              {RESOURCE_ORDER.map((res) => (
                 <button
                   key={res}
                   type="button"
-                  disabled={!enabled}
-                  className={`trade-chip ${selected ? 'is-selected' : ''}`}
-                  onClick={() => handleSelectGive(res)}
+                  className={`trade-chip ${pickResA === res ? 'is-selected' : ''}`}
+                  onClick={() => setPickResA(res)}
                 >
-                  <ResourceIcon resource={res} size={16} />
-                  <span>{meta.shortLabel}</span>
-                  <small>{available}</small>
+                  <ResourceIcon resource={res} size={15} />
+                  <span>{RESOURCE_META[res].shortLabel}</span>
                 </button>
-              );
-            })}
+              ))}
+            </div>
+            {pickingForCard.type === 'year_of_plenty' && (
+              <div className="trade-options">
+                {RESOURCE_ORDER.map((res) => (
+                  <button
+                    key={`b-${res}`}
+                    type="button"
+                    className={`trade-chip ${pickResB === res ? 'is-selected' : ''}`}
+                    onClick={() => setPickResB(res)}
+                  >
+                    <ResourceIcon resource={res} size={15} />
+                    <span>{RESOURCE_META[res].shortLabel}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="victory-actions">
+              <button
+                type="button"
+                className="primary-cta-btn cta-roll"
+                onClick={() => {
+                  onPlayManeuver(
+                    pickingForCard,
+                    pickingForCard.type === 'year_of_plenty'
+                      ? { resources: [pickResA, pickResB] }
+                      : { resource: pickResA },
+                  );
+                  setPickingForCard(null);
+                  onClose();
+                }}
+              >
+                Confirmar Maniobra
+              </button>
+              <button
+                type="button"
+                className="top-btn victory-secondary-btn"
+                onClick={() => setPickingForCard(null)}
+              >
+                Cancelar
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="cards-modal-section">
+          <span className="trade-label">Cartas de Coste</span>
+          <div className="cost-cards-grid">
+            {COST_CARD_ORDER.map((costType) => (
+              <GameCard
+                key={costType}
+                variant="cost"
+                costType={costType}
+                size="sm"
+              />
+            ))}
           </div>
         </div>
-
-        <div className="trade-section">
-          <span className="trade-label">Recibes 1 carta de:</span>
-          <div className="trade-options">
-            {RESOURCE_ORDER.map((res) => {
-              const meta = RESOURCE_META[res];
-              const disabled = res === giveResource;
-              const selected = receiveResource === res;
-
-              return (
-                <button
-                  key={res}
-                  type="button"
-                  disabled={disabled}
-                  className={`trade-chip ${selected ? 'is-selected' : ''}`}
-                  onClick={() => setReceiveResource(res)}
-                >
-                  <ResourceIcon resource={res} size={16} />
-                  <span>{meta.shortLabel}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <button
-          type="button"
-          className="primary-cta-btn cta-roll"
-          disabled={!canConfirm}
-          onClick={() => onTrade(giveResource, receiveResource)}
-        >
-          Intercambiar 4 {RESOURCE_META[giveResource].label} → 1{' '}
-          {RESOURCE_META[receiveResource].label}
-        </button>
       </div>
     </div>
   );
@@ -280,14 +756,31 @@ function BankTradeModal({
 
 function RobberStealModal({
   state,
+  activePlayer,
   onSelectVictim,
 }: {
   readonly state: GameState;
-  readonly onSelectVictim: (victimId: string) => void;
+  readonly activePlayer: GameState['players'][number];
+  readonly onSelectVictim: (victimId: string, chosenResource?: ResourceType) => void;
 }) {
+  const isLookout = activePlayer.captainId === 'lookout';
   const victims = state.pendingStealVictimIds
     .map((id) => state.players.find((p) => p.id === id))
     .filter((p): p is GameState['players'][number] => p !== undefined);
+
+  const [selectedVictimId, setSelectedVictimId] = useState<string>(
+    victims[0]?.id ?? '',
+  );
+
+  const getAvailableResourcesForVictim = (
+    victim: GameState['players'][number],
+  ): readonly ResourceType[] => {
+    const inspected = state.robberInspectableResources?.[victim.id];
+    if (inspected) {
+      return inspected;
+    }
+    return RESOURCE_ORDER.filter((res) => victim.resources[res] > 0);
+  };
 
   return (
     <div className="modal-backdrop">
@@ -295,34 +788,89 @@ function RobberStealModal({
         className="modal-card"
         role="dialog"
         aria-modal="true"
-        aria-label="Elegir rival para robar"
+        aria-label="Elegir rival para saquear"
       >
         <div className="modal-header">
-          <h2>Robar carta aleatoria</h2>
+          <h2>
+            {isLookout ? 'Ojo del Vigía · Robo Dirigido' : 'Abordaje del Corsario'}
+          </h2>
         </div>
         <p className="modal-desc">
-          Elige a qué jugador con edificio en ese hexágono quieres robar 1 carta:
+          {isLookout
+            ? 'Tu habilidad de El Vigía te permite elegir qué recurso específico robar de la mano rival:'
+            : 'Elige a qué navegante con puerto o ciudadela en ese hexágono robar 1 carta aleatoria:'}
         </p>
-        <div className="steal-list">
-          {victims.map((victim) => (
-            <button
-              key={victim.id}
-              type="button"
-              className="steal-btn"
-              onClick={() => onSelectVictim(victim.id)}
-            >
-              <span
-                className="player-dot"
-                style={{ backgroundColor: victim.color }}
-                aria-hidden="true"
-              />
-              <strong>{victim.name}</strong>
-              <span className="steal-cards">
-                {getTotalResourceCards(victim.resources)} cartas
-              </span>
-            </button>
-          ))}
-        </div>
+
+        {isLookout ? (
+          <div className="lookout-steal-box">
+            {victims.length > 1 && (
+              <div className="trade-target-pills">
+                {victims.map((v) => (
+                  <button
+                    key={v.id}
+                    type="button"
+                    className={`kind-pill ${selectedVictimId === v.id ? 'is-active' : ''}`}
+                    onClick={() => setSelectedVictimId(v.id)}
+                  >
+                    <span
+                      className="mini-dot"
+                      style={{ backgroundColor: v.color }}
+                      aria-hidden="true"
+                    />
+                    {v.name}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {(() => {
+              const target =
+                victims.find((v) => v.id === selectedVictimId) ?? victims[0];
+              if (!target) return null;
+              const available = getAvailableResourcesForVictim(target);
+
+              return (
+                <div className="lookout-resources-grid">
+                  {available.map((res) => (
+                    <button
+                      key={res}
+                      type="button"
+                      className="trade-chip is-selected"
+                      onClick={() => onSelectVictim(target.id, res)}
+                    >
+                      <ResourceIcon resource={res} size={18} />
+                      <span>Robar {RESOURCE_META[res].shortLabel}</span>
+                    </button>
+                  ))}
+                </div>
+              );
+            })()}
+          </div>
+        ) : (
+          <div className="steal-list">
+            {victims.map((victim) => {
+              const count =
+                victim.publicResourceCount ??
+                getTotalResourceCards(victim.resources);
+              return (
+                <button
+                  key={victim.id}
+                  type="button"
+                  className="steal-btn"
+                  onClick={() => onSelectVictim(victim.id)}
+                >
+                  <span
+                    className="player-dot"
+                    style={{ backgroundColor: victim.color }}
+                    aria-hidden="true"
+                  />
+                  <strong>{victim.name}</strong>
+                  <span className="steal-cards">{count} cartas</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -330,10 +878,12 @@ function RobberStealModal({
 
 function VictoryModal({
   state,
+  isOnline,
   onPlayAgainSamePlayers,
   onChangePlayers,
 }: {
   readonly state: GameState;
+  readonly isOnline: boolean;
   readonly onPlayAgainSamePlayers: () => void;
   readonly onChangePlayers: () => void;
 }) {
@@ -355,7 +905,7 @@ function VictoryModal({
             aria-hidden="true"
           />
           <div>
-            <span className="victory-eyebrow">¡Victoria!</span>
+            <span className="victory-eyebrow">¡Señor del Archipiélago!</span>
             <h2>{winner.name} gana la partida</h2>
           </div>
           <div className="vp-pill">
@@ -366,17 +916,23 @@ function VictoryModal({
         </div>
 
         <div className="victory-meta">
-          <span>{state.turnNumber} rondas jugadas</span>
+          <span>{state.turnNumber} rondas</span>
           <span>·</span>
-          <span>{state.totalRolls} tiradas de dados</span>
+          <span>{state.totalRolls} tiradas</span>
+          {state.longestRoadOwnerId && (
+            <>
+              <span>·</span>
+              <span>Ruta máx: {state.longestRoadLength}</span>
+            </>
+          )}
         </div>
 
         <div className="victory-stats-table">
           <div className="stats-header">
-            <span>Jugador</span>
+            <span>Navegante</span>
             <span>PV</span>
-            <span>Pob/Ciu</span>
-            <span>Cam</span>
+            <span>Pto/Ciu</span>
+            <span>Rut</span>
             <span>Cartas</span>
           </div>
           {state.players.map((p) => (
@@ -403,19 +959,21 @@ function VictoryModal({
         </div>
 
         <div className="victory-actions">
-          <button
-            type="button"
-            className="primary-cta-btn cta-roll"
-            onClick={onPlayAgainSamePlayers}
-          >
-            Nueva partida
-          </button>
+          {!isOnline && (
+            <button
+              type="button"
+              className="primary-cta-btn cta-roll"
+              onClick={onPlayAgainSamePlayers}
+            >
+              Nueva partida
+            </button>
+          )}
           <button
             type="button"
             className="top-btn victory-secondary-btn"
             onClick={onChangePlayers}
           >
-            Cambiar jugadores
+            {isOnline ? 'Volver al inicio' : 'Cambiar jugadores'}
           </button>
         </div>
       </div>
@@ -424,17 +982,30 @@ function VictoryModal({
 }
 
 export function App() {
-  const [gameState, setGameState] = useState<GameState | null>(null);
+  const mp = useMultiplayerGame();
+  const [localGameState, setLocalGameState] = useState<GameState | null>(null);
   const [isRollingDice, setIsRollingDice] = useState(false);
   const [highlightedHexIds, setHighlightedHexIds] = useState<readonly string[]>([]);
   const [highlightPulseKey, setHighlightPulseKey] = useState(0);
 
   const [buildMode, setBuildMode] = useState<BuildMode>(null);
+  const [cartographerWaive, setCartographerWaive] = useState<'wood' | 'brick'>('brick');
+  const [elevatedCard, setElevatedCard] = useState<ResourceType | null>(null);
   const [isTradeOpen, setIsTradeOpen] = useState(false);
+  const [counterPrefill, setCounterPrefill] = useState<CounterPrefill | null>(null);
   const [isLogOpen, setIsLogOpen] = useState(false);
+  const [isCardsOpen, setIsCardsOpen] = useState(false);
+  const [isCaptainInfoOpen, setIsCaptainInfoOpen] = useState(false);
+  const [isMuted, setIsMuted] = useState<boolean>(() => isSoundMuted());
 
   const rollTimerRef = useRef<number | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
+  const lastSeenRollIdRef = useRef<number>(0);
+  const lastSeenTradeIdRef = useRef<string | null>(null);
+  const victoryPlayedRef = useRef<boolean>(false);
+
+  const isOnline = mp.gameState !== null;
+  const gameState = isOnline ? mp.gameState : localGameState;
 
   const clearTimers = () => {
     if (rollTimerRef.current !== null) {
@@ -453,62 +1024,268 @@ export function App() {
     };
   }, []);
 
-  const startNewGame = (configs: readonly PlayerConfig[]) => {
+  // Flash producing hexes and trigger corsair sound whenever a new roll arrives
+  const latestRollId = gameState?.lastRoll?.rollId ?? 0;
+  const latestRollTotal = gameState?.lastRoll?.total ?? null;
+  const latestProducingIds = gameState?.lastRoll?.producingHexIds;
+
+  useEffect(() => {
+    if (latestRollId <= lastSeenRollIdRef.current) {
+      return;
+    }
+    lastSeenRollIdRef.current = latestRollId;
+    if (latestRollTotal === 7) {
+      playCorsairAlert();
+    }
+    const ids = latestProducingIds ?? [];
+    setHighlightedHexIds(ids);
+    setHighlightPulseKey((k) => k + 1);
+
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+    }
+    if (ids.length > 0) {
+      highlightTimerRef.current = window.setTimeout(() => {
+        setHighlightedHexIds([]);
+        highlightTimerRef.current = null;
+      }, 2500);
+    }
+  }, [latestProducingIds, latestRollId, latestRollTotal]);
+
+  const currentPhase = gameState?.phase;
+  useEffect(() => {
+    if (currentPhase === 'GAME_OVER' && !victoryPlayedRef.current) {
+      victoryPlayedRef.current = true;
+      playVictoryFanfare();
+    } else if (currentPhase !== 'GAME_OVER') {
+      victoryPlayedRef.current = false;
+    }
+  }, [currentPhase]);
+
+  // Haptic pulse when receiving a new trade offer
+  const activeOfferId = gameState?.activeTradeOffer?.id ?? null;
+  useEffect(() => {
+    if (activeOfferId && activeOfferId !== lastSeenTradeIdRef.current) {
+      lastSeenTradeIdRef.current = activeOfferId;
+      triggerHaptic([16, 22, 16]);
+    } else if (!activeOfferId) {
+      lastSeenTradeIdRef.current = null;
+    }
+  }, [activeOfferId]);
+
+  // Bot automated evaluation of active player trade offers in Local Vs-Bots mode
+  const activeTradeOfferObj = localGameState?.activeTradeOffer ?? null;
+  useEffect(() => {
+    if (isOnline || !localGameState || !activeTradeOfferObj) {
+      return;
+    }
+    const pendingBot = getNextPendingBotTradeResponder(localGameState);
+    if (!pendingBot) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setLocalGameState((prev) => {
+        if (!prev || !prev.activeTradeOffer) return prev;
+        const bot = getNextPendingBotTradeResponder(prev);
+        if (!bot) return prev;
+        const next = respondBotToTradeOffer(prev, bot.id);
+        if (next.activeTradeOffer === null && next.logs[0]?.message.includes('Aceptó')) {
+          playTradeConfirm();
+        } else {
+          playCardFlip();
+        }
+        return next;
+      });
+    }, 480);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [activeTradeOfferObj, isOnline, localGameState]);
+
+  // Automated AI Bot turn execution in Local Vs-Bots mode (pauses while trade offer open)
+  useEffect(() => {
+    if (
+      isOnline ||
+      !localGameState ||
+      localGameState.phase === 'GAME_OVER' ||
+      localGameState.activeTradeOffer !== null
+    ) {
+      return;
+    }
+    const active = getActivePlayer(localGameState);
+    if (!active.isBot) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setLocalGameState((prev) => {
+        if (!prev || prev.phase === 'GAME_OVER' || prev.activeTradeOffer !== null) {
+          return prev;
+        }
+        if (!getActivePlayer(prev).isBot) return prev;
+        return stepBot(prev);
+      });
+    }, 360);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [isOnline, localGameState]);
+
+  const startLocalGame = (configs: readonly PlayerConfig[]) => {
     clearTimers();
+    lastSeenRollIdRef.current = 0;
+    lastSeenTradeIdRef.current = null;
     setIsRollingDice(false);
     setHighlightedHexIds([]);
     setBuildMode(null);
+    setElevatedCard(null);
     setIsTradeOpen(false);
+    setCounterPrefill(null);
     setIsLogOpen(false);
-    setGameState(createGameState(generateBoard(), configs));
+    setIsCardsOpen(false);
+    setIsCaptainInfoOpen(false);
+    setLocalGameState(createGameState(generateBoard(), configs));
   };
 
   const handleRegenerateMap = () => {
-    if (!gameState) {
+    if (!localGameState || isOnline) {
       return;
     }
-    const configs: PlayerConfig[] = gameState.players.map((p) => ({
+    const configs: PlayerConfig[] = localGameState.players.map((p) => ({
       id: p.id,
       name: p.name,
       color: p.color,
+      isBot: p.isBot,
+      captainId: p.captainId,
     }));
-    startNewGame(configs);
+    startLocalGame(configs);
+  };
+
+  const dispatchGameAction = (
+    action: MultiplayerGameAction,
+    actorPlayerId?: string,
+  ) => {
+    switch (action.type) {
+      case 'place_setup_settlement':
+      case 'build_settlement':
+        playBuildPort();
+        break;
+      case 'place_setup_road':
+      case 'build_road':
+        playBuildRoad();
+        break;
+      case 'build_city':
+        playBuildCitadel();
+        break;
+      case 'move_robber':
+      case 'steal_from_victim':
+        playCorsairAlert();
+        break;
+      case 'buy_maneuver':
+      case 'play_maneuver':
+        playCardFlip();
+        break;
+      case 'trade_bank':
+      case 'redeem_tide':
+      case TRADE_ACTION_TYPES.ACCEPT:
+      case TRADE_ACTION_TYPES.PROPOSE:
+      case TRADE_ACTION_TYPES.COUNTER:
+        playTradeConfirm();
+        break;
+      default:
+        break;
+    }
+
+    if (isOnline) {
+      mp.sendAction(action);
+      return;
+    }
+
+    setLocalGameState((prev) => {
+      if (!prev) return prev;
+      const actingId = actorPlayerId ?? getActivePlayer(prev).id;
+      switch (action.type) {
+        case 'place_setup_settlement':
+          return placeSetupSettlement(prev, action.vertexId);
+        case 'place_setup_road':
+          return placeSetupRoad(prev, action.edgeId);
+        case 'roll_dice':
+          return rollDice(prev);
+        case 'move_robber':
+          return moveRobber(
+            prev,
+            action.hexId,
+            action.victimId,
+            undefined,
+            action.chosenResource,
+          );
+        case 'steal_from_victim':
+          return stealFromVictim(
+            prev,
+            action.victimId,
+            undefined,
+            action.chosenResource,
+          );
+        case 'build_road':
+          return buildRoad(prev, action.edgeId, action.waivedResource);
+        case 'build_settlement':
+          return buildSettlement(prev, action.vertexId);
+        case 'build_city':
+          return buildCity(prev, action.vertexId);
+        case 'buy_maneuver':
+          return buyManeuverCard(prev);
+        case 'play_maneuver':
+          return playManeuverCard(prev, action.cardId, {
+            resources: action.resources,
+            resource: action.resource,
+          });
+        case 'trade_bank':
+          return tradeWithBank(prev, action.giveResource, action.receiveResource);
+        case 'redeem_tide':
+          return redeemTideTokens(prev, action.receiveResource);
+        case TRADE_ACTION_TYPES.PROPOSE:
+          return proposePlayerTrade(
+            prev,
+            actingId,
+            action.offering,
+            action.requesting,
+            action.toPlayerId,
+          );
+        case TRADE_ACTION_TYPES.ACCEPT:
+          return acceptPlayerTrade(prev, actingId);
+        case TRADE_ACTION_TYPES.REJECT:
+          return rejectPlayerTrade(prev, actingId);
+        case TRADE_ACTION_TYPES.COUNTER:
+          return counterPlayerTrade(
+            prev,
+            actingId,
+            action.offering,
+            action.requesting,
+          );
+        case 'end_turn':
+          return endTurn(prev);
+      }
+    });
   };
 
   const handleRollDice = () => {
     if (!gameState || gameState.phase !== 'ROLL_DICE' || isRollingDice) {
       return;
     }
+    if (isOnline && getActivePlayer(gameState).id !== mp.playerId) {
+      return;
+    }
     setIsRollingDice(true);
     setBuildMode(null);
-
-    if (highlightTimerRef.current !== null) {
-      window.clearTimeout(highlightTimerRef.current);
-      highlightTimerRef.current = null;
-    }
+    playDiceRoll();
 
     rollTimerRef.current = window.setTimeout(() => {
       rollTimerRef.current = null;
       setIsRollingDice(false);
-
-      setGameState((prev) => {
-        if (!prev || prev.phase !== 'ROLL_DICE') {
-          return prev;
-        }
-        const next = rollDice(prev);
-        const producingIds = next.lastRoll?.producingHexIds ?? [];
-        setHighlightedHexIds(producingIds);
-        setHighlightPulseKey((k) => k + 1);
-
-        if (producingIds.length > 0) {
-          highlightTimerRef.current = window.setTimeout(() => {
-            setHighlightedHexIds([]);
-            highlightTimerRef.current = null;
-          }, 2500);
-        }
-        return next;
-      });
-    }, 480);
+      dispatchGameAction({ type: 'roll_dice' });
+    }, 450);
   };
 
   const handleEndTurn = () => {
@@ -516,12 +1293,20 @@ export function App() {
       return;
     }
     setBuildMode(null);
+    setElevatedCard(null);
     setIsTradeOpen(false);
+    setCounterPrefill(null);
     setHighlightedHexIds([]);
-    setGameState((prev) => (prev && prev.phase === 'MAIN_ACTION' ? endTurn(prev) : prev));
+    dispatchGameAction({ type: 'end_turn' });
   };
 
-  // Derive board visualization props from GameState
+  const activePlayer = gameState ? getActivePlayer(gameState) : null;
+  const isMyTurn = Boolean(
+    gameState &&
+      activePlayer &&
+      (!isOnline ? !activePlayer.isBot : activePlayer.id === mp.playerId),
+  );
+
   const {
     boardRoads,
     boardSettlements,
@@ -559,6 +1344,17 @@ export function App() {
       };
     }
 
+    if (!isMyTurn) {
+      return {
+        boardRoads: roadColors,
+        boardSettlements: buildingVisuals,
+        effectiveBuildMode: null as BuildMode,
+        legalVertexIds: [] as string[],
+        legalEdgeIds: [] as string[],
+        legalHexIds: undefined as string[] | undefined,
+      };
+    }
+
     let mode: BuildMode = null;
     let legalVertices: string[] = [];
     let legalEdges: string[] = [];
@@ -580,13 +1376,18 @@ export function App() {
         legalHexes = getLegalRobberHexIds(gameState);
       }
     } else if (gameState.phase === 'MAIN_ACTION') {
-      mode = buildMode;
-      if (buildMode === 'road') {
+      if (gameState.freeRoadsRemaining > 0) {
+        mode = 'road';
         legalEdges = getLegalRoadEdges(gameState);
-      } else if (buildMode === 'settlement') {
-        legalVertices = getLegalSettlementVertices(gameState);
-      } else if (buildMode === 'city') {
-        legalVertices = getLegalCityVertices(gameState);
+      } else {
+        mode = buildMode;
+        if (buildMode === 'road') {
+          legalEdges = getLegalRoadEdges(gameState);
+        } else if (buildMode === 'settlement') {
+          legalVertices = getLegalSettlementVertices(gameState);
+        } else if (buildMode === 'city') {
+          legalVertices = getLegalCityVertices(gameState);
+        }
       }
     }
 
@@ -598,13 +1399,19 @@ export function App() {
       legalEdgeIds: legalEdges,
       legalHexIds: legalHexes,
     };
-  }, [buildMode, gameState]);
+  }, [buildMode, gameState, isMyTurn]);
 
-  if (!gameState) {
-    return <StartScreen onStartGame={startNewGame} />;
+  if (!gameState || !activePlayer) {
+    return <StartScreen mp={mp} onStartLocal={startLocalGame} />;
   }
 
-  const activePlayer = getActivePlayer(gameState);
+  const hudPlayer = isOnline
+    ? (gameState.players.find((p) => p.id === mp.playerId) ?? activePlayer)
+    : activePlayer;
+  const hudCaptain = getCaptainDef(hudPlayer.captainId);
+  const effectiveCityCost = getEffectiveCityCost(hudPlayer);
+  const cartographerOptions = getCartographerWaivedOptions(hudPlayer);
+
   const diceRollView: DiceRollResult | null = gameState.lastRoll
     ? {
         die1: gameState.lastRoll.die1,
@@ -614,14 +1421,23 @@ export function App() {
       }
     : null;
 
-  const legalRoadEdgesCount = getLegalRoadEdges(gameState).length;
-  const legalSettlementVerticesCount = getLegalSettlementVertices(gameState).length;
-  const legalCityVerticesCount = getLegalCityVertices(gameState).length;
-  const tradeableResources = getTradeableBankResources(activePlayer.resources);
+  const legalRoadEdgesCount = isMyTurn ? getLegalRoadEdges(gameState).length : 0;
+  const legalSettlementVerticesCount = isMyTurn
+    ? getLegalSettlementVertices(gameState).length
+    : 0;
+  const legalCityVerticesCount = isMyTurn ? getLegalCityVertices(gameState).length : 0;
+  const canOpenTradeModal =
+    isMyTurn &&
+    gameState.phase === 'MAIN_ACTION' &&
+    gameState.activeTradeOffer === null;
 
   const handleBoardSelect = (selection: BoardSelection | null) => {
+    setElevatedCard(null);
+    if (!isMyTurn) {
+      return;
+    }
     if (!selection) {
-      if (gameState.phase === 'MAIN_ACTION') {
+      if (gameState.phase === 'MAIN_ACTION' && gameState.freeRoadsRemaining === 0) {
         setBuildMode(null);
       }
       return;
@@ -636,15 +1452,16 @@ export function App() {
         selection.kind === 'vertex' &&
         legalVertexIds.includes(selection.id)
       ) {
-        setGameState((prev) =>
-          prev ? placeSetupSettlement(prev, selection.id) : prev,
-        );
+        dispatchGameAction({
+          type: 'place_setup_settlement',
+          vertexId: selection.id,
+        });
       } else if (
         gameState.setupStep === 'ROAD' &&
         selection.kind === 'edge' &&
         legalEdgeIds.includes(selection.id)
       ) {
-        setGameState((prev) => (prev ? placeSetupRoad(prev, selection.id) : prev));
+        dispatchGameAction({ type: 'place_setup_road', edgeId: selection.id });
       }
       return;
     }
@@ -655,33 +1472,42 @@ export function App() {
       selection.kind === 'hex' &&
       legalHexIds?.includes(selection.id)
     ) {
-      setGameState((prev) => (prev ? moveRobber(prev, selection.id) : prev));
+      dispatchGameAction({ type: 'move_robber', hexId: selection.id });
       return;
     }
 
-    if (gameState.phase === 'MAIN_ACTION' && buildMode) {
+    if (gameState.phase === 'MAIN_ACTION') {
+      const modeNow = gameState.freeRoadsRemaining > 0 ? 'road' : buildMode;
       if (
-        buildMode === 'road' &&
+        modeNow === 'road' &&
         selection.kind === 'edge' &&
         legalEdgeIds.includes(selection.id)
       ) {
-        setGameState((prev) => (prev ? buildRoad(prev, selection.id) : prev));
+        const waived =
+          gameState.freeRoadsRemaining === 0 && cartographerOptions.length > 0
+            ? cartographerOptions.includes(cartographerWaive)
+              ? cartographerWaive
+              : cartographerOptions[0]
+            : undefined;
+        dispatchGameAction({
+          type: 'build_road',
+          edgeId: selection.id,
+          waivedResource: waived,
+        });
         setBuildMode(null);
       } else if (
-        buildMode === 'settlement' &&
+        modeNow === 'settlement' &&
         selection.kind === 'vertex' &&
         legalVertexIds.includes(selection.id)
       ) {
-        setGameState((prev) =>
-          prev ? buildSettlement(prev, selection.id) : prev,
-        );
+        dispatchGameAction({ type: 'build_settlement', vertexId: selection.id });
         setBuildMode(null);
       } else if (
-        buildMode === 'city' &&
+        modeNow === 'city' &&
         selection.kind === 'vertex' &&
         legalVertexIds.includes(selection.id)
       ) {
-        setGameState((prev) => (prev ? buildCity(prev, selection.id) : prev));
+        dispatchGameAction({ type: 'build_city', vertexId: selection.id });
         setBuildMode(null);
       }
     }
@@ -695,32 +1521,40 @@ export function App() {
         : `Turno ${gameState.turnNumber}`;
 
   const boardBanner = (() => {
+    if (!isMyTurn) {
+      return activePlayer.isBot
+        ? `Turno de ${activePlayer.name}...`
+        : `Esperando a ${activePlayer.name}...`;
+    }
     if (gameState.phase === 'SETUP_ROUND_1' || gameState.phase === 'SETUP_ROUND_2') {
       const roundTag = gameState.phase === 'SETUP_ROUND_1' ? 'Ronda 1' : 'Ronda 2';
       return gameState.setupStep === 'SETTLEMENT'
-        ? `${roundTag} · ${activePlayer.name}: coloca un poblado en un vértice iluminado`
-        : `${roundTag} · ${activePlayer.name}: coloca un camino adyacente`;
+        ? `${roundTag} · ${activePlayer.name}: funda un puerto en un vértice iluminado`
+        : `${roundTag} · ${activePlayer.name}: traza una ruta marítima adyacente`;
     }
     if (gameState.phase === 'MOVE_ROBBER') {
       return gameState.pendingStealVictimIds.length > 0
-        ? 'Elige a qué rival robar 1 carta'
-        : '¡Salió 7! Toca otro hexágono para mover el ladrón';
+        ? 'Elige a qué rival abordar'
+        : '¡Corsario activo! Toca otro hexágono para moverlo';
     }
-    if (gameState.phase === 'MAIN_ACTION' && buildMode) {
-      if (buildMode === 'road') return 'Elige una arista legal para Camino';
-      if (buildMode === 'settlement') return 'Elige un vértice legal para Poblado';
-      return 'Elige uno de tus poblados para Ciudad';
+    if (gameState.phase === 'MAIN_ACTION') {
+      if (gameState.freeRoadsRemaining > 0) {
+        return `Construcción de Rutas: ${gameState.freeRoadsRemaining} ruta(s) gratis`;
+      }
+      if (buildMode === 'road') return 'Elige una arista legal para Ruta Marítima';
+      if (buildMode === 'settlement') return 'Elige un vértice legal para Puerto';
+      if (buildMode === 'city') return 'Elige uno de tus puertos para Ciudadela';
     }
     if (highlightedHexIds.length > 0 && gameState.lastRoll) {
       return `¡Salió ${gameState.lastRoll.total}! ${highlightedHexIds.length} ${
-        highlightedHexIds.length === 1 ? 'hexágono produce' : 'hexágonos producen'
+        highlightedHexIds.length === 1 ? 'enclave produce' : 'enclaves producen'
       } recursos`;
     }
     return null;
   })();
 
   const isBuildDisabled = (id: Exclude<BuildMode, null>) => {
-    if (gameState.phase !== 'MAIN_ACTION') {
+    if (!isMyTurn || gameState.phase !== 'MAIN_ACTION' || gameState.freeRoadsRemaining > 0) {
       return true;
     }
     if (id === 'road') return legalRoadEdgesCount === 0;
@@ -728,42 +1562,152 @@ export function App() {
     return legalCityVerticesCount === 0;
   };
 
+  const tradeRatios = getPlayerTradeRatios(gameState, hudPlayer.id);
+  const canTradeWithBankOrTide =
+    getTradeableBankResources(hudPlayer.resources, tradeRatios).length > 0 ||
+    hudPlayer.tideTokens >= TIDE_TRADE_COST;
+
   return (
     <div className="game-shell">
       {/* Compact Top Bar */}
       <header className="top-bar">
-        <div
-          className="player-pill"
-          aria-label={`Jugador activo: ${activePlayer.name}`}
-        >
-          <span
-            className="player-dot"
-            style={{ backgroundColor: activePlayer.color }}
-            aria-hidden="true"
-          />
-          <div className="player-meta">
-            <span className="player-turn-tag">{phaseLabel}</span>
-            <strong className="player-name">{activePlayer.name}</strong>
+        <div className="top-player-group">
+          <div
+            className="player-pill"
+            aria-label={`Navegante activo: ${activePlayer.name}`}
+          >
+            <span
+              className="player-dot"
+              style={{ backgroundColor: activePlayer.color }}
+              aria-hidden="true"
+            />
+            <div className="player-meta">
+              <span className="player-turn-tag">
+                {phaseLabel}
+                {isOnline && mp.room ? ` · ${mp.room.code}` : ''}
+              </span>
+              <strong className="player-name">{activePlayer.name}</strong>
+            </div>
           </div>
+
+          <button
+            type="button"
+            className="captain-hud-pill"
+            style={{ borderColor: hudCaptain.accentColor }}
+            onClick={() => setIsCaptainInfoOpen((prev) => !prev)}
+            title={`${hudCaptain.name}: ${hudCaptain.description}`}
+          >
+            <strong style={{ color: hudCaptain.accentColor }}>
+              {hudCaptain.name}
+            </strong>
+            <span className="captain-hud-badge">{hudCaptain.shortBadge}</span>
+          </button>
         </div>
 
-        <div
-          className="vp-pill"
-          aria-label={`${activePlayer.victoryPoints} de ${gameState.victoryTarget} puntos de victoria`}
-        >
-          <span className="vp-value">{activePlayer.victoryPoints}</span>
-          <span className="vp-sep">/</span>
-          <span className="vp-target">{gameState.victoryTarget} PV</span>
+        <div className="top-badges-group">
+          <div
+            className="vp-pill"
+            aria-label={`${hudPlayer.victoryPoints} de ${gameState.victoryTarget} puntos de victoria`}
+          >
+            <span className="vp-value">{hudPlayer.victoryPoints}</span>
+            <span className="vp-sep">/</span>
+            <span className="vp-target">{gameState.victoryTarget} PV</span>
+          </div>
+
+          <div
+            className={`tide-pill ${
+              hudPlayer.tideTokens >= TIDE_TRADE_COST ? 'is-ready' : ''
+            }`}
+            title={`Fichas de Marea: ${hudPlayer.tideTokens} (canje 3:1)`}
+          >
+            <span>Marea</span>
+            <strong>{hudPlayer.tideTokens}</strong>
+          </div>
         </div>
 
         <div className="top-actions">
           <button
             type="button"
+            className={`top-btn ${isMuted ? '' : 'is-active'}`}
+            onClick={() => setIsMuted(toggleSoundMuted())}
+            aria-pressed={isMuted}
+            aria-label={isMuted ? 'Activar sonido' : 'Silenciar sonido'}
+            title={isMuted ? 'Activar sonido' : 'Silenciar sonido'}
+          >
+            {isMuted ? (
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.1"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                <line x1="23" y1="9" x2="17" y2="15" />
+                <line x1="17" y1="9" x2="23" y2="15" />
+              </svg>
+            ) : (
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.1"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+              </svg>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className={`top-btn ${isCardsOpen ? 'is-active' : ''}`}
+            onClick={() => {
+              setIsLogOpen(false);
+              setIsCardsOpen((prev) => !prev);
+            }}
+            aria-expanded={isCardsOpen}
+            aria-label="Cartas de costes y maniobras"
+            title="Cartas y Maniobras"
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.1"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="6" y="4" width="12" height="16" rx="2" />
+              <path d="M9 8h6" />
+              <path d="M9 12h6" />
+            </svg>
+            <span className="top-btn-label">Cartas</span>
+          </button>
+
+          <button
+            type="button"
             className={`top-btn ${isLogOpen ? 'is-active' : ''}`}
-            onClick={() => setIsLogOpen((prev) => !prev)}
+            onClick={() => {
+              setIsCardsOpen(false);
+              setIsLogOpen((prev) => !prev);
+            }}
             aria-expanded={isLogOpen}
             aria-label="Historial de turnos"
-            title="Historial de turnos"
+            title="Bitácora de turnos"
           >
             <svg
               width="16"
@@ -779,15 +1723,21 @@ export function App() {
               <path d="M12 8v4l3 3" />
               <circle cx="12" cy="12" r="9" />
             </svg>
-            <span className="top-btn-label">Historial</span>
+            <span className="top-btn-label">Bitácora</span>
           </button>
 
           <button
             type="button"
             className="top-btn top-btn-map"
-            onClick={handleRegenerateMap}
-            aria-label="Regenerar mapa y reiniciar partida"
-            title="Regenerar mapa"
+            onClick={() => {
+              if (isOnline) {
+                mp.leaveRoom();
+              } else {
+                handleRegenerateMap();
+              }
+            }}
+            aria-label={isOnline ? 'Salir de la sala' : 'Regenerar mapa'}
+            title={isOnline ? 'Salir' : 'Nuevo mapa'}
           >
             <svg
               width="16"
@@ -805,13 +1755,13 @@ export function App() {
               <path d="M21 12a9 9 0 0 1-15.5 6.3L3 16" />
               <path d="M8 16H3v5" />
             </svg>
-            <span className="top-btn-label">Mapa</span>
+            <span className="top-btn-label">{isOnline ? 'Salir' : 'Mapa'}</span>
           </button>
         </div>
       </header>
 
       {/* Central ~70% Board Stage */}
-      <main className="board-stage" aria-label="Tablero de juego">
+      <main className="board-stage" aria-label="Tablero del archipiélago">
         <HexBoard
           board={gameState.board}
           highlightedHexIds={highlightedHexIds}
@@ -829,31 +1779,137 @@ export function App() {
           <DiceRoller
             roll={diceRollView}
             isRolling={isRollingDice}
-            canRoll={gameState.phase === 'ROLL_DICE' && !isRollingDice}
+            canRoll={isMyTurn && gameState.phase === 'ROLL_DICE' && !isRollingDice}
             onRoll={handleRollDice}
           />
 
-          {boardBanner && (
-            <div className="board-status-pill" role="status">
-              <span>{boardBanner}</span>
-              {gameState.phase === 'MAIN_ACTION' && buildMode && (
-                <button
-                  type="button"
-                  className="pill-cancel-btn"
-                  onClick={() => setBuildMode(null)}
-                >
-                  Cancelar
-                </button>
-              )}
-            </div>
-          )}
+          <div className="overlay-pills-col">
+            {boardBanner && (
+              <div className="board-status-pill" role="status">
+                <span>{boardBanner}</span>
+                {isMyTurn &&
+                  gameState.phase === 'MAIN_ACTION' &&
+                  buildMode === 'road' &&
+                  cartographerOptions.length === 2 &&
+                  gameState.freeRoadsRemaining === 0 && (
+                    <div className="cartographer-choice">
+                      <button
+                        type="button"
+                        className={`kind-pill ${
+                          cartographerWaive === 'wood' ? 'is-active' : ''
+                        }`}
+                        onClick={() => setCartographerWaive('wood')}
+                      >
+                        Ahorrar Teca
+                      </button>
+                      <button
+                        type="button"
+                        className={`kind-pill ${
+                          cartographerWaive === 'brick' ? 'is-active' : ''
+                        }`}
+                        onClick={() => setCartographerWaive('brick')}
+                      >
+                        Ahorrar Piedra
+                      </button>
+                    </div>
+                  )}
+                {isMyTurn &&
+                  gameState.phase === 'MAIN_ACTION' &&
+                  buildMode &&
+                  gameState.freeRoadsRemaining === 0 && (
+                    <button
+                      type="button"
+                      className="pill-cancel-btn"
+                      onClick={() => setBuildMode(null)}
+                    >
+                      Cancelar
+                    </button>
+                  )}
+              </div>
+            )}
+
+            {(gameState.longestRoadOwnerId || gameState.largestArmyOwnerId) && (
+              <div className="awards-strip">
+                {gameState.longestRoadOwnerId && (
+                  <span className="award-chip">
+                    Ruta ({gameState.longestRoadLength}):{' '}
+                    {
+                      gameState.players.find(
+                        (p) => p.id === gameState.longestRoadOwnerId,
+                      )?.name
+                    }
+                  </span>
+                )}
+                {gameState.largestArmyOwnerId && (
+                  <span className="award-chip">
+                    Gran Vigía ({gameState.largestArmySize}):{' '}
+                    {
+                      gameState.players.find(
+                        (p) => p.id === gameState.largestArmyOwnerId,
+                      )?.name
+                    }
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
         </div>
+
+        {/* Captain Passive Popover Card */}
+        {isCaptainInfoOpen && (
+          <div
+            className="captain-popover"
+            style={{ borderColor: hudCaptain.accentColor }}
+            onClick={() => setIsCaptainInfoOpen(false)}
+          >
+            <div className="captain-popover-head">
+              <strong style={{ color: hudCaptain.accentColor }}>
+                {hudCaptain.name} · {hudCaptain.title}
+              </strong>
+              <span>{hudPlayer.name}</span>
+            </div>
+            <p>{hudCaptain.description}</p>
+            {(hudPlayer.captainId === 'cartographer' &&
+              hudPlayer.captainRoadDiscountUsed) ||
+            (hudPlayer.captainId === 'forger' &&
+              hudPlayer.captainCityDiscountUsed) ? (
+              <small className="captain-used-tag">Habilidad ya utilizada en esta partida</small>
+            ) : (
+              <small className="captain-ready-tag">Habilidad pasiva disponible</small>
+            )}
+          </div>
+        )}
+
+        {/* Incoming Player-to-Player Trade Floating Card */}
+        {gameState.activeTradeOffer && (
+          <IncomingTradeCard
+            state={gameState}
+            offer={gameState.activeTradeOffer}
+            isOnline={isOnline}
+            onlineViewerId={mp.playerId}
+            onAccept={(responderId) =>
+              dispatchGameAction({ type: TRADE_ACTION_TYPES.ACCEPT }, responderId)
+            }
+            onReject={(responderId) =>
+              dispatchGameAction({ type: TRADE_ACTION_TYPES.REJECT }, responderId)
+            }
+            onStartCounter={(offer: TradeOffer, responderId: string) => {
+              setCounterPrefill({
+                responderId,
+                toPlayerId: offer.fromPlayerId,
+                offering: offer.requesting,
+                requesting: offer.offering,
+              });
+              setIsTradeOpen(true);
+            }}
+          />
+        )}
 
         {/* Turn Log Drawer */}
         {isLogOpen && (
-          <section className="turn-log-drawer" aria-label="Historial de turnos">
+          <section className="turn-log-drawer" aria-label="Bitácora de travesía">
             <div className="turn-log-header">
-              <h2>Historial de turnos</h2>
+              <h2>Bitácora de turnos</h2>
               <button
                 type="button"
                 className="log-close-btn"
@@ -885,42 +1941,46 @@ export function App() {
         )}
       </main>
 
-      {/* Bottom Player HUD */}
-      <footer className="player-hud" aria-label="Panel del jugador">
+      {/* Bottom Player HUD with Fanned Physical Cards */}
+      <footer className="player-hud" aria-label="Panel del navegante">
         <div className="hud-inner">
-          {/* Resource Cards Hand */}
           <div
-            className="resource-hand"
+            className="card-fan"
             role="region"
-            aria-label="Mano de cartas de recursos"
+            aria-label="Mano de cartas físicas"
           >
-            {RESOURCE_ORDER.map((res) => {
-              const meta = RESOURCE_META[res];
-              const count = activePlayer.resources[res];
+            {RESOURCE_ORDER.map((res, idx) => {
+              const fan = FAN_LAYOUT[idx];
+              const isSelected = elevatedCard === res;
               return (
-                <div
+                <GameCard
                   key={res}
-                  className={`resource-card ${count === 0 ? 'is-empty' : ''}`}
-                  style={{
-                    backgroundColor: meta.bg,
-                    borderColor: meta.border,
+                  variant="resource"
+                  resource={res}
+                  count={hudPlayer.resources[res]}
+                  size="fan"
+                  isActive={isSelected}
+                  style={
+                    {
+                      '--fan-rotate': `${fan.rotateDeg}deg`,
+                      '--fan-y': `${fan.offsetY}px`,
+                    } as React.CSSProperties
+                  }
+                  onClick={() => {
+                    playCardFlip();
+                    setElevatedCard((prev) => (prev === res ? null : res));
                   }}
-                >
-                  <div className="resource-card-top">
-                    <ResourceIcon resource={res} size={17} />
-                    <span className="resource-count">{count}</span>
-                  </div>
-                  <span className="resource-label">{meta.label}</span>
-                </div>
+                />
               );
             })}
           </div>
 
-          {/* Quick Actions Bar */}
           <div className="quick-actions" role="group" aria-label="Acciones rápidas">
             {BUILD_ACTIONS.map((action) => {
               const disabled = isBuildDisabled(action.id);
               const isSelected = buildMode === action.id;
+              const displayedCost =
+                action.id === 'city' ? effectiveCityCost : action.cost;
 
               return (
                 <button
@@ -937,9 +1997,9 @@ export function App() {
                 >
                   <span className="action-title">{action.shortLabel}</span>
                   <span className="action-cost">
-                    {(Object.keys(action.cost) as ResourceType[]).map((res) => {
-                      const amount = action.cost[res] ?? 0;
-                      const enough = activePlayer.resources[res] >= amount;
+                    {(Object.keys(displayedCost) as ResourceType[]).map((res) => {
+                      const amount = displayedCost[res] ?? 0;
+                      const enough = hudPlayer.resources[res] >= amount;
                       return (
                         <span
                           key={res}
@@ -957,36 +2017,44 @@ export function App() {
 
             <button
               type="button"
-              className={`action-btn ${
-                gameState.phase !== 'MAIN_ACTION' || tradeableResources.length === 0
-                  ? 'is-disabled'
-                  : ''
-              }`}
-              disabled={
-                gameState.phase !== 'MAIN_ACTION' || tradeableResources.length === 0
-              }
+              className={`action-btn ${!canOpenTradeModal ? 'is-disabled' : ''}`}
+              disabled={!canOpenTradeModal}
               onClick={() => {
                 setBuildMode(null);
+                setCounterPrefill(null);
                 setIsTradeOpen(true);
               }}
-              title="Intercambio 4:1 con la banca"
+              title="Comercio entre jugadores, puertos y Fichas de Marea"
             >
-              <span className="action-title">Banca 4:1</span>
+              <span className="action-title">Comercio</span>
               <span className="action-cost">
                 <span
                   className={`cost-chip ${
-                    tradeableResources.length > 0 ? 'is-met' : 'is-missing'
+                    canOpenTradeModal &&
+                    (getTotalResourceCards(hudPlayer.resources) > 0 ||
+                      canTradeWithBankOrTide)
+                      ? 'is-met'
+                      : 'is-missing'
                   }`}
                 >
-                  4 → 1
+                  2 toques
                 </span>
               </span>
             </button>
           </div>
 
-          {/* Contextual Primary CTA */}
           <div className="primary-cta-wrap">
-            {gameState.phase === 'ROLL_DICE' || isRollingDice ? (
+            {!isMyTurn ? (
+              <button
+                type="button"
+                className="primary-cta-btn cta-waiting"
+                disabled
+              >
+                {activePlayer.isBot
+                  ? `${activePlayer.name} pensando...`
+                  : `Turno de ${activePlayer.name}`}
+              </button>
+            ) : gameState.phase === 'ROLL_DICE' || isRollingDice ? (
               <button
                 type="button"
                 className="primary-cta-btn cta-roll"
@@ -1010,12 +2078,12 @@ export function App() {
                 disabled
               >
                 {gameState.phase === 'MOVE_ROBBER'
-                  ? 'Mueve el ladrón'
+                  ? 'Mueve el Corsario'
                   : gameState.phase === 'GAME_OVER'
                     ? 'Partida finalizada'
                     : gameState.setupStep === 'SETTLEMENT'
-                      ? 'Coloca poblado inicial'
-                      : 'Coloca camino inicial'}
+                      ? 'Funda puerto inicial'
+                      : 'Traza ruta inicial'}
               </button>
             )}
           </div>
@@ -1023,25 +2091,91 @@ export function App() {
       </footer>
 
       {/* Modals */}
-      {isTradeOpen && gameState.phase === 'MAIN_ACTION' && (
-        <BankTradeModal
-          resources={activePlayer.resources}
-          onClose={() => setIsTradeOpen(false)}
-          onTrade={(give, receive) => {
-            setGameState((prev) =>
-              prev ? tradeWithBank(prev, give, receive) : prev,
-            );
-            setIsTradeOpen(false);
-          }}
+      {isCardsOpen && (
+        <CardAndManeuverModal
+          state={gameState}
+          viewerPlayer={hudPlayer}
+          isMyTurn={isMyTurn}
+          onBuyManeuver={() => dispatchGameAction({ type: 'buy_maneuver' })}
+          onPlayManeuver={(card, options) =>
+            dispatchGameAction({
+              type: 'play_maneuver',
+              cardId: card.id,
+              resources: options?.resources,
+              resource: options?.resource,
+            })
+          }
+          onClose={() => setIsCardsOpen(false)}
         />
       )}
 
-      {gameState.phase === 'MOVE_ROBBER' &&
+      {isTradeOpen &&
+        gameState.phase === 'MAIN_ACTION' &&
+        (counterPrefill || isMyTurn) && (
+          <TradeModal
+            state={gameState}
+            player={
+              counterPrefill
+                ? (gameState.players.find((p) => p.id === counterPrefill.responderId) ??
+                  hudPlayer)
+                : hudPlayer
+            }
+            counterPrefill={counterPrefill}
+            onClose={() => {
+              setIsTradeOpen(false);
+              setCounterPrefill(null);
+            }}
+            onProposePlayerTrade={(toPlayerId, offering, requesting) => {
+              dispatchGameAction({
+                type: TRADE_ACTION_TYPES.PROPOSE,
+                toPlayerId,
+                offering,
+                requesting,
+              });
+              setIsTradeOpen(false);
+            }}
+            onSubmitCounterTrade={(responderId, offering, requesting) => {
+              dispatchGameAction(
+                {
+                  type: TRADE_ACTION_TYPES.COUNTER,
+                  offering,
+                  requesting,
+                },
+                responderId,
+              );
+              setIsTradeOpen(false);
+              setCounterPrefill(null);
+            }}
+            onTradeBank={(give, receive) => {
+              dispatchGameAction({
+                type: 'trade_bank',
+                giveResource: give,
+                receiveResource: receive,
+              });
+              setIsTradeOpen(false);
+            }}
+            onRedeemTide={(receive) => {
+              dispatchGameAction({
+                type: 'redeem_tide',
+                receiveResource: receive,
+              });
+              setIsTradeOpen(false);
+            }}
+          />
+        )}
+
+      {isMyTurn &&
+        gameState.phase === 'MOVE_ROBBER' &&
         gameState.pendingStealVictimIds.length > 0 && (
           <RobberStealModal
             state={gameState}
-            onSelectVictim={(victimId) =>
-              setGameState((prev) => (prev ? stealFromVictim(prev, victimId) : prev))
+            activePlayer={activePlayer}
+            onSelectVictim={(victimId, chosenResource) =>
+              dispatchGameAction({
+                type: 'steal_from_victim',
+                victimId,
+                chosenResource,
+              })
             }
           />
         )}
@@ -1049,10 +2183,15 @@ export function App() {
       {gameState.phase === 'GAME_OVER' && (
         <VictoryModal
           state={gameState}
+          isOnline={isOnline}
           onPlayAgainSamePlayers={handleRegenerateMap}
           onChangePlayers={() => {
             clearTimers();
-            setGameState(null);
+            if (isOnline) {
+              mp.leaveRoom();
+            } else {
+              setLocalGameState(null);
+            }
           }}
         />
       )}
