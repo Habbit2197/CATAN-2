@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import type { Socket } from 'socket.io-client';
 import type { CaptainId } from '../core/captains.ts';
+import { DEFAULT_GAME_OPTIONS } from '../core/gameOptions.ts';
+import type { GameOptions } from '../core/gameOptions.ts';
 import type { GameState, ResourceHand, ResourceType } from '../core/types.ts';
 
 export type MultiplayerGameAction =
@@ -62,6 +64,8 @@ export interface OnlineRoomPlayer {
   readonly captainId: CaptainId;
   readonly connected: boolean;
   readonly isHost: boolean;
+  /** Absent on servers deployed before the ready check existed. */
+  readonly ready?: boolean;
 }
 
 export interface OnlineRoomSnapshot {
@@ -69,6 +73,8 @@ export interface OnlineRoomSnapshot {
   readonly hostPlayerId: string;
   readonly maxPlayers: 3 | 4;
   readonly started: boolean;
+  /** Absent when talking to a server deployed before lobby options existed. */
+  readonly options?: GameOptions;
   readonly players: readonly OnlineRoomPlayer[];
 }
 
@@ -256,12 +262,13 @@ export function useMultiplayerGame(serverUrl?: string) {
       playerName: string,
       maxPlayers: 3 | 4 = 4,
       captainId: CaptainId = 'cartographer',
+      options: GameOptions = DEFAULT_GAME_OPTIONS,
     ) => {
       const socket = await ensureSocket();
       return new Promise<SessionJoinResponse>((resolve, reject) => {
         socket.emit(
           'createRoom',
-          { playerName, maxPlayers, captainId },
+          { playerName, maxPlayers, captainId, options },
           (res: ServerAck<SessionJoinResponse>) => {
             if (!res.ok || !res.data) {
               const msg = res.error ?? 'Error al crear la sala.';
@@ -348,6 +355,38 @@ export function useMultiplayerGame(serverUrl?: string) {
     [ensureSocket],
   );
 
+  const updateRoomOptions = useCallback(
+    async (options: GameOptions) => {
+      const socket = await ensureSocket();
+      socket.emit(
+        'updateRoomOptions',
+        { options },
+        (res: ServerAck<OnlineRoomSnapshot>) => {
+          if (res.ok && res.data) {
+            setRoom(res.data);
+          } else {
+            setError(res.error ?? 'No se pudieron cambiar las opciones.');
+          }
+        },
+      );
+    },
+    [ensureSocket],
+  );
+
+  const setReady = useCallback(
+    async (ready: boolean) => {
+      const socket = await ensureSocket();
+      socket.emit('setReady', { ready }, (res: ServerAck<OnlineRoomSnapshot>) => {
+        if (res.ok && res.data) {
+          setRoom(res.data);
+        } else {
+          setError(res.error ?? 'No se pudo confirmar.');
+        }
+      });
+    },
+    [ensureSocket],
+  );
+
   const resumeSavedSession = useCallback(async () => {
     if (!savedSession) {
       return null;
@@ -422,6 +461,8 @@ export function useMultiplayerGame(serverUrl?: string) {
     createRoom,
     joinRoom,
     selectCaptain,
+    updateRoomOptions,
+    setReady,
     resumeSavedSession,
     startGame,
     sendAction,

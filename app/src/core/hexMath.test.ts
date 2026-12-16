@@ -158,6 +158,23 @@ describe('hexMath', () => {
     }
   });
 
+  it('random map mode keeps the token pool but allows adjacent 6/8', () => {
+    const expectedTokens = [...NUMBER_TOKENS].sort((a, b) => a - b);
+    let boardsWithAdjacentReds = 0;
+    for (let seed = 1; seed <= 100; seed++) {
+      const board = generateBoard(createSeededRng(seed), 'random');
+      expect(board.mapMode).toBe('random');
+      const tokens = board.hexes.flatMap((h) => (h.numberToken === null ? [] : [h.numberToken]));
+      expect(tokens.sort((a, b) => a - b)).toEqual(expectedTokens);
+      const reds = board.hexes.filter((h) => isRedNumber(h.numberToken));
+      if (reds.some((a) => reds.some((b) => areHexesAdjacent(a.coord, b.coord)))) {
+        boardsWithAdjacentReds++;
+      }
+    }
+    expect(boardsWithAdjacentReds).toBeGreaterThan(0);
+    expect(generateBoard(createSeededRng(1)).mapMode).toBe('balanced');
+  });
+
   it('computes standard 2d6 probability pips', () => {
     expect(getProbabilityPips(2)).toBe(1);
     expect(getProbabilityPips(3)).toBe(2);

@@ -47,6 +47,11 @@ export function setSoundMuted(muted: boolean): void {
   } catch {
     // Ignore storage restriction
   }
+  if (muted) {
+    stopOceanAmbience();
+  } else {
+    startOceanAmbience();
+  }
 }
 
 export function toggleSoundMuted(): boolean {
@@ -174,7 +179,8 @@ export function triggerHaptic(pattern: number | readonly number[]): void {
 // ---------------------------------------------------------------------------
 
 function getAudioContext(): AudioContext | null {
-  if (mutedState || typeof window === 'undefined') {
+  // A hidden page stays silent: bots keep playing but must not wake the audio up
+  if (mutedState || typeof window === 'undefined' || document.hidden) {
     return null;
   }
   try {
@@ -202,7 +208,7 @@ function getAudioContext(): AudioContext | null {
       audioCtx = ctx;
       masterGain = master;
     }
-    if (audioCtx.state === 'suspended') {
+    if (audioCtx.state !== 'running') {
       void audioCtx.resume().catch(() => {});
     }
     return audioCtx;
@@ -243,6 +249,146 @@ function getNoiseBuffer(ctx: AudioContext): AudioBuffer {
   }
   noiseBuffer = buffer;
   return buffer;
+}
+
+// ---------------------------------------------------------------------------
+// Ocean ambience: two looped noise layers whose volume swells like surf
+// ---------------------------------------------------------------------------
+
+const AMBIENCE_VOLUME = 0.5;
+const AMBIENCE_BUFFER_SEC = 6;
+
+interface OceanAmbience {
+  readonly gain: GainNode;
+  readonly sources: readonly AudioScheduledSourceNode[];
+}
+
+let ambience: OceanAmbience | null = null;
+
+/** One surf layer: noise -> filter -> gain modulated by a slow sine. */
+function createSurfLayer(
+  ctx: AudioContext,
+  buffer: AudioBuffer,
+  destination: AudioNode,
+  opts: {
+    readonly filter: BiquadFilterType;
+    readonly freqHz: number;
+    readonly volume: number;
+    readonly swellSec: number;
+  },
+): AudioScheduledSourceNode[] {
+  const noise = ctx.createBufferSource();
+  noise.buffer = buffer;
+  noise.loop = true;
+
+  const filter = ctx.createBiquadFilter();
+  filter.type = opts.filter;
+  filter.frequency.value = opts.freqHz;
+  filter.Q.value = 0.5;
+
+  const gain = ctx.createGain();
+  gain.gain.value = opts.volume * 0.6;
+
+  const swell = ctx.createOscillator();
+  swell.frequency.value = 1 / opts.swellSec;
+  const swellDepth = ctx.createGain();
+  swellDepth.gain.value = opts.volume * 0.4;
+
+  swell.connect(swellDepth);
+  swellDepth.connect(gain.gain);
+  noise.connect(filter);
+  filter.connect(gain);
+  gain.connect(destination);
+
+  noise.start(0, Math.random() * AMBIENCE_BUFFER_SEC);
+  swell.start();
+  return [noise, swell];
+}
+
+/** Starts the sea loop (no-op while muted or already playing). */
+function startOceanAmbience(): void {
+  if (ambience) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    const length = Math.floor(ctx.sampleRate * AMBIENCE_BUFFER_SEC);
+    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < length; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0, ctx.currentTime);
+    gain.gain.linearRampToValueAtTime(AMBIENCE_VOLUME, ctx.currentTime + 2.5);
+    gain.connect(out(ctx));
+
+    ambience = {
+      gain,
+      sources: [
+        // Deep water
+        ...createSurfLayer(ctx, buffer, gain, {
+          filter: 'lowpass',
+          freqHz: 320,
+          volume: 0.7,
+          swellSec: 9,
+        }),
+        // Foam on the shore, out of phase with the deep layer
+        ...createSurfLayer(ctx, buffer, gain, {
+          filter: 'bandpass',
+          freqHz: 950,
+          volume: 0.3,
+          swellSec: 13,
+        }),
+      ],
+    };
+  } catch {
+    // Ambience is decorative: never let it break the game
+  }
+}
+
+function stopOceanAmbience(): void {
+  if (!ambience || !audioCtx) return;
+  const { gain, sources } = ambience;
+  ambience = null;
+  const now = audioCtx.currentTime;
+  gain.gain.cancelScheduledValues(now);
+  gain.gain.setTargetAtTime(0, now, 0.06);
+  sources.forEach((source) => source.stop(now + 0.4));
+  sources[0].onended = () => gain.disconnect();
+}
+
+/**
+ * Arms the ocean ambience: browsers only allow audio after a user gesture, so it
+ * starts on the first tap or key press. Pauses with the page. Returns a cleanup.
+ */
+export function initOceanAmbience(): () => void {
+  // iOS Safari only unlocks audio on touchend/click, not on pointerdown
+  const gestures = ['touchend', 'click', 'keydown'] as const;
+  const disarm = () => {
+    gestures.forEach((type) => window.removeEventListener(type, unlock, true));
+  };
+  const unlock = () => {
+    startOceanAmbience();
+    // Keep listening until the context is really running
+    if (ambience && audioCtx?.state === 'running') disarm();
+  };
+  const onVisibility = () => {
+    if (!audioCtx) return;
+    if (document.hidden) {
+      void audioCtx.suspend().catch(() => {});
+    } else if (!mutedState) {
+      void audioCtx.resume().catch(() => {});
+    }
+  };
+
+  gestures.forEach((type) => window.addEventListener(type, unlock, true));
+  document.addEventListener('visibilitychange', onVisibility);
+  return () => {
+    disarm();
+    document.removeEventListener('visibilitychange', onVisibility);
+    stopOceanAmbience();
+  };
 }
 
 interface NoiseOptions {

@@ -250,6 +250,7 @@ export const Road3D = memo(function Road3D({
   y2,
   color,
   hexSize,
+  ghost = false,
 }: {
   readonly x1: number;
   readonly y1: number;
@@ -257,6 +258,7 @@ export const Road3D = memo(function Road3D({
   readonly y2: number;
   readonly color: string;
   readonly hexSize: number;
+  readonly ghost?: boolean;
 }) {
   const k = hexSize / 64;
   // Shorten so the beam sits between the vertices without covering buildings.
@@ -281,8 +283,8 @@ export const Road3D = memo(function Road3D({
   );
   return (
     <g pointerEvents="none">
-      <g className="piece-shadow-drop">{line(3.4 * k, 5 * k, '#05070c', width + 1.5 * k, 0.4)}</g>
-      <g className="piece-drop">
+      {!ghost && <g className="piece-shadow-drop">{line(3.4 * k, 5 * k, '#05070c', width + 1.5 * k, 0.4)}</g>}
+      <g className={ghost ? undefined : 'piece-drop'}>
         {line(0, thick, color, width)}
         {line(0, thick, '#000000', width, 0.42)}
         {line(0, 0, '#0b0f17', width + 1.2 * k, 0.9)}

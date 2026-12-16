@@ -301,6 +301,63 @@ export function getVictoryPointBreakdown(
   };
 }
 
+export interface PlayerGameSummary {
+  readonly playerId: string;
+  /** Competition ranking: tied navigators share the same place (1, 2, 2, 4). */
+  readonly place: number;
+  readonly points: VictoryPointBreakdown;
+  readonly turnsPlayed: number;
+  readonly resourcesCollected: number;
+  readonly tradesClosed: number;
+}
+
+export interface GameSummary {
+  readonly turnsPlayed: number;
+  readonly resourcesCollected: number;
+  /** Deals closed at the table; a trade between two navigators counts once. */
+  readonly tradesClosed: number;
+  /** Winner first, then by victory points. */
+  readonly ranking: readonly PlayerGameSummary[];
+}
+
+/** End-of-game report: podium order, point sources and table statistics. */
+export function getGameSummary(state: GameState): GameSummary {
+  const playerCount = state.players.length;
+  const entries = state.players.map((player, index) => ({
+    playerId: player.id,
+    points: getVictoryPointBreakdown(state, player.id),
+    turnsPlayed: Math.floor((state.turnSequence + playerCount - 1 - index) / playerCount),
+    resourcesCollected: player.stats.resourcesCollected,
+    tradesClosed: player.stats.tradesMade + player.stats.tideTradesMade,
+  }));
+
+  const isWinner = (id: string) => id === state.winnerId;
+  const sorted = [...entries].sort(
+    (a, b) =>
+      Number(isWinner(b.playerId)) - Number(isWinner(a.playerId)) ||
+      b.points.total - a.points.total,
+  );
+  const ranking = sorted.map((entry) => ({
+    ...entry,
+    place: isWinner(entry.playerId)
+      ? 1
+      : 1 +
+        sorted.filter(
+          (other) => isWinner(other.playerId) || other.points.total > entry.points.total,
+        ).length,
+  }));
+
+  const sharedTrades =
+    state.players.reduce((sum, p) => sum + (p.stats.playerTradesMade ?? 0), 0) / 2;
+
+  return {
+    turnsPlayed: state.turnSequence,
+    resourcesCollected: entries.reduce((sum, e) => sum + e.resourcesCollected, 0),
+    tradesClosed: entries.reduce((sum, e) => sum + e.tradesClosed, 0) - sharedTrades,
+    ranking,
+  };
+}
+
 /** Continuous route length per player (for the Gran Ruta Comercial indicator). */
 export function getLongestRoadLengths(state: GameState): Record<string, number> {
   const lengths: Record<string, number> = {};
@@ -704,7 +761,7 @@ function applyVictoryCheck(state: GameState): GameState {
 }
 
 /**
- * Creates a fresh local or multiplayer game state for 3 or 4 players starting in SETUP_ROUND_1.
+ * Creates a fresh local or multiplayer game state for 2 to 4 players starting in SETUP_ROUND_1.
  */
 export function createGameState(
   board: GameBoard,
@@ -712,8 +769,8 @@ export function createGameState(
   victoryTarget: number = VICTORY_POINTS_TARGET,
   rng: () => number = Math.random,
 ): GameState {
-  if (playerConfigs.length < 3 || playerConfigs.length > 4) {
-    throw new Error('La partida requiere exactamente 3 o 4 jugadores.');
+  if (playerConfigs.length < 2 || playerConfigs.length > 4) {
+    throw new Error('La partida requiere entre 2 y 4 jugadores.');
   }
 
   const players: PlayerState[] = playerConfigs.map((cfg, index) => ({
@@ -721,6 +778,7 @@ export function createGameState(
     name: cfg.name.trim() || `Jugador ${index + 1}`,
     color: cfg.color,
     isBot: cfg.isBot ?? false,
+    ...(cfg.isBot ? { botLevel: cfg.botLevel ?? 'navigator' } : {}),
     captainId: cfg.captainId ?? CAPTAIN_ORDER[index % CAPTAIN_ORDER.length],
     captainRoadDiscountUsed: false,
     captainCityDiscountUsed: false,
@@ -739,6 +797,7 @@ export function createGameState(
       maneuversBought: 0,
       maneuversPlayed: 0,
       tideTradesMade: 0,
+      playerTradesMade: 0,
     },
   }));
 
@@ -2133,6 +2192,7 @@ export function acceptPlayerTrade(
     stats: {
       ...player.stats,
       tradesMade: player.stats.tradesMade + 1,
+      playerTradesMade: (player.stats.playerTradesMade ?? 0) + 1,
     },
   }));
 
@@ -2150,6 +2210,7 @@ export function acceptPlayerTrade(
     stats: {
       ...player.stats,
       tradesMade: player.stats.tradesMade + 1,
+      playerTradesMade: (player.stats.playerTradesMade ?? 0) + 1,
     },
   }));
 
@@ -2325,7 +2386,9 @@ export function endTurn(state: GameState): GameState {
     nextTurn,
   );
 
-  return {
+  // A title can change hands on a rival's turn; whoever already has enough points
+  // wins as soon as their own turn begins.
+  return applyVictoryCheck({
     ...state,
     activePlayerIndex: nextPlayerIndex,
     turnNumber: nextTurn,
@@ -2337,7 +2400,7 @@ export function endTurn(state: GameState): GameState {
     returnPhaseAfterRobber: 'MAIN_ACTION',
     pendingDiscards: {},
     ...logUpdate,
-  };
+  });
 }
 
 /**

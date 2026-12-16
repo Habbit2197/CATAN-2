@@ -60,6 +60,9 @@ export interface Port {
   readonly resource: ResourceType | null;
 }
 
+/** 'balanced' keeps 6/8 tokens on non-adjacent hexes; 'random' places them freely. */
+export type MapMode = 'random' | 'balanced';
+
 export interface GameBoard {
   readonly radius: number;
   readonly hexes: readonly HexTile[];
@@ -70,6 +73,8 @@ export interface GameBoard {
   readonly verticesById: Readonly<Record<string, Vertex>>;
   readonly edgesById: Readonly<Record<string, Edge>>;
   readonly robberHexId: string;
+  /** How the number tokens were laid out. Optional for backwards compatibility. */
+  readonly mapMode?: MapMode;
 }
 
 export type GamePhase =
@@ -106,11 +111,15 @@ export interface ManeuverCard {
   readonly played: boolean;
 }
 
+/** AI strength: Aprendiz, Navegante, Gran Estratega. */
+export type BotLevel = 'apprentice' | 'navigator' | 'strategist';
+
 export interface PlayerConfig {
   readonly id?: string;
   readonly name: string;
   readonly color: string;
   readonly isBot?: boolean;
+  readonly botLevel?: BotLevel;
   readonly captainId?: CaptainId;
 }
 
@@ -124,6 +133,8 @@ export interface PlayerStats {
   readonly maneuversBought: number;
   readonly maneuversPlayed: number;
   readonly tideTradesMade: number;
+  /** Subset of tradesMade closed with another navigator (each one counts for both sides). */
+  readonly playerTradesMade?: number;
 }
 
 export interface PlayerState {
@@ -131,6 +142,8 @@ export interface PlayerState {
   readonly name: string;
   readonly color: string;
   readonly isBot: boolean;
+  /** Only meaningful for bots; absent means 'navigator'. */
+  readonly botLevel?: BotLevel;
   readonly captainId: CaptainId;
   readonly captainRoadDiscountUsed: boolean;
   readonly captainCityDiscountUsed: boolean;

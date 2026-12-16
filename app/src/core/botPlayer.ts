@@ -18,12 +18,14 @@ import {
   getLegalSettlementVertices,
   getLegalSetupRoadEdges,
   getLegalSetupSettlementVertices,
+  getLongestRoadLengths,
   getPlayableManeuverCards,
   getPlayerTradeRatio,
   getRobberStealVictims,
   getTotalResourceCards,
   hasPendingDiscards,
   LARGEST_ARMY_MIN_KNIGHTS,
+  LONGEST_ROAD_MIN_LENGTH,
   MANEUVER_COST,
   moveRobber,
   placeSetupRoad,
@@ -40,7 +42,7 @@ import {
 } from './gameEngine.ts';
 import type { ResourceCost } from './gameEngine.ts';
 import { getProbabilityPips } from './hexMath.ts';
-import type { GameState, PlayerState, ResourceHand, ResourceType } from './types.ts';
+import type { BotLevel, GameState, PlayerState, ResourceHand, ResourceType } from './types.ts';
 
 export type BotAction =
   | { readonly type: 'place_setup_settlement'; readonly vertexId: string }
@@ -78,6 +80,29 @@ const RESOURCE_ORDER: readonly ResourceType[] = [
   'wheat',
   'ore',
 ];
+
+export const BOT_LEVELS: readonly BotLevel[] = ['apprentice', 'navigator', 'strategist'];
+
+function getBotLevel(player: PlayerState): BotLevel {
+  return player.botLevel ?? 'navigator';
+}
+
+/**
+ * Best-scored option. Apprentices misjudge the board: they settle for any option
+ * in the better half of the ranking.
+ */
+function pickByScore(
+  options: readonly string[],
+  score: (id: string) => number,
+  level: BotLevel,
+  rng: () => number,
+): string {
+  const ranked = options
+    .map((id) => ({ id, value: score(id) }))
+    .sort((a, b) => b.value - a.value);
+  const pool = level === 'apprentice' ? Math.max(1, Math.ceil(ranked.length / 2)) : 1;
+  return ranked[Math.min(pool - 1, Math.floor(rng() * pool))].id;
+}
 
 /** Relative worth of each resource across a whole game (roads/ports early, cities late). */
 const RESOURCE_BASE_VALUE: Readonly<Record<ResourceType, number>> = {
@@ -413,15 +438,48 @@ function chooseHandSafetyTrade(
   return null;
 }
 
+function withExtraResource(
+  state: GameState,
+  playerId: string,
+  resource: ResourceType,
+): GameState {
+  return {
+    ...state,
+    players: state.players.map((p) =>
+      p.id === playerId
+        ? { ...p, resources: { ...p.resources, [resource]: p.resources[resource] + 1 } }
+        : p,
+    ),
+  };
+}
+
+/**
+ * Roads open new port sites or chase the Gran Ruta Comercial. Strategists save wood
+ * and brick for a port when a site is already connected.
+ */
+function shouldBuildRoad(state: GameState, player: PlayerState, level: BotLevel): boolean {
+  const hasOpenSite = getLegalSettlementVertices(state, false).length > 0;
+  if (!hasOpenSite) return true;
+  if (level !== 'strategist') return player.stats.roadsBuilt < 6;
+  if (state.longestRoadOwnerId === player.id) return false;
+  const length = getLongestRoadLengths(state)[player.id] ?? 0;
+  const target = Math.max(LONGEST_ROAD_MIN_LENGTH, state.longestRoadLength + 1);
+  return target - length <= 2;
+}
+
 /**
  * Pure decision function for an AI bot player based on the current GameState.
  */
-export function decideBotAction(state: GameState): BotAction | null {
+export function decideBotAction(
+  state: GameState,
+  rng: () => number = Math.random,
+): BotAction | null {
   if (state.phase === 'GAME_OVER') {
     return null;
   }
 
   const active = getActivePlayer(state);
+  const level = getBotLevel(active);
 
   if (state.phase === 'SETUP_ROUND_1' || state.phase === 'SETUP_ROUND_2') {
     if (state.setupStep === 'SETTLEMENT') {
@@ -429,9 +487,7 @@ export function decideBotAction(state: GameState): BotAction | null {
       if (legal.length === 0) {
         return null;
       }
-      const bestVertex = [...legal].sort(
-        (a, b) => scoreVertex(state, b, active.id) - scoreVertex(state, a, active.id),
-      )[0];
+      const bestVertex = pickByScore(legal, (id) => scoreVertex(state, id, active.id), level, rng);
       return { type: 'place_setup_settlement', vertexId: bestVertex };
     }
 
@@ -439,9 +495,7 @@ export function decideBotAction(state: GameState): BotAction | null {
     if (legalEdges.length === 0) {
       return null;
     }
-    const bestEdge = [...legalEdges].sort(
-      (a, b) => scoreRoadEdge(state, b, active.id) - scoreRoadEdge(state, a, active.id),
-    )[0];
+    const bestEdge = pickByScore(legalEdges, (id) => scoreRoadEdge(state, id, active.id), level, rng);
     return { type: 'place_setup_road', edgeId: bestEdge };
   }
 
@@ -486,9 +540,12 @@ export function decideBotAction(state: GameState): BotAction | null {
     if (legalHexes.length === 0) {
       return null;
     }
-    const bestHex = [...legalHexes].sort(
-      (aId, bId) => scoreRobberHex(state, bId, active.id) - scoreRobberHex(state, aId, active.id),
-    )[0];
+    const bestHex = pickByScore(
+      legalHexes,
+      (id) => scoreRobberHex(state, id, active.id),
+      level,
+      rng,
+    );
     return { type: 'move_robber', hexId: bestHex };
   }
 
@@ -496,26 +553,20 @@ export function decideBotAction(state: GameState): BotAction | null {
   if (state.freeRoadsRemaining > 0) {
     const freeEdges = getLegalRoadEdges(state, false);
     if (freeEdges.length > 0) {
-      const bestEdge = [...freeEdges].sort(
-        (a, b) => scoreRoadEdge(state, b, active.id) - scoreRoadEdge(state, a, active.id),
-      )[0];
+      const bestEdge = pickByScore(freeEdges, (id) => scoreRoadEdge(state, id, active.id), level, rng);
       return { type: 'build_road', edgeId: bestEdge };
     }
   }
 
   const legalCities = getLegalCityVertices(state);
   if (legalCities.length > 0) {
-    const bestCity = [...legalCities].sort(
-      (a, b) => scoreVertex(state, b) - scoreVertex(state, a),
-    )[0];
+    const bestCity = pickByScore(legalCities, (id) => scoreVertex(state, id), level, rng);
     return { type: 'build_city', vertexId: bestCity };
   }
 
   const legalSettlements = getLegalSettlementVertices(state);
   if (legalSettlements.length > 0) {
-    const bestSettlement = [...legalSettlements].sort(
-      (a, b) => scoreVertex(state, b, active.id) - scoreVertex(state, a, active.id),
-    )[0];
+    const bestSettlement = pickByScore(legalSettlements, (id) => scoreVertex(state, id, active.id), level, rng);
     return { type: 'build_settlement', vertexId: bestSettlement };
   }
 
@@ -525,7 +576,7 @@ export function decideBotAction(state: GameState): BotAction | null {
     const abundance = playableCards.find((c) => c.type === 'year_of_plenty');
     if (abundance) {
       const r1 = chooseNeededResource(state);
-      const r2 = chooseNeededResource(state);
+      const r2 = chooseNeededResource(withExtraResource(state, active.id, r1));
       return {
         type: 'play_maneuver',
         cardId: abundance.id,
@@ -540,15 +591,18 @@ export function decideBotAction(state: GameState): BotAction | null {
 
     const monopoly = playableCards.find((c) => c.type === 'monopoly');
     if (monopoly) {
+      const rivalsHold = (res: ResourceType) =>
+        state.players.reduce(
+          (acc, p) => (p.id === active.id ? acc : acc + p.resources[res]),
+          0,
+        );
       const bestRes = [...RESOURCE_ORDER].sort((a, b) => {
-        const sum = (res: ResourceType) =>
-          state.players.reduce(
-            (acc, p) => (p.id === active.id ? acc : acc + p.resources[res]),
-            0,
-          );
-        return sum(b) - sum(a);
+        return rivalsHold(b) - rivalsHold(a);
       })[0];
-      return { type: 'play_maneuver', cardId: monopoly.id, resource: bestRes };
+      // Strategists keep the card until it is worth at least three cards.
+      if (level !== 'strategist' || rivalsHold(bestRes) >= 3) {
+        return { type: 'play_maneuver', cardId: monopoly.id, resource: bestRes };
+      }
     }
 
     const knight = playableCards.find((c) => c.type === 'knight');
@@ -574,9 +628,12 @@ export function decideBotAction(state: GameState): BotAction | null {
     };
   }
 
+  // Apprentices overlook bank trades about half of the time.
+  const considersBank = level !== 'apprentice' || rng() < 0.5;
+
   // Trade with bank/ports only when it immediately unlocks a build goal
   const smartTrade = chooseBestTradeForGoal(state);
-  if (smartTrade) {
+  if (smartTrade && considersBank) {
     return {
       type: 'trade_bank',
       giveResource: smartTrade.give,
@@ -586,7 +643,7 @@ export function decideBotAction(state: GameState): BotAction | null {
 
   // Avoid sitting on a big hand that a 7 would cut in half
   const safetyTrade = chooseHandSafetyTrade(state);
-  if (safetyTrade) {
+  if (safetyTrade && considersBank) {
     return {
       type: 'trade_bank',
       giveResource: safetyTrade.give,
@@ -598,11 +655,9 @@ export function decideBotAction(state: GameState): BotAction | null {
   const legalRoads = getLegalRoadEdges(state);
   if (
     legalRoads.length > 0 &&
-    (active.stats.roadsBuilt < 6 || getLegalSettlementVertices(state, false).length === 0)
+    shouldBuildRoad(state, active, level)
   ) {
-    const bestEdge = [...legalRoads].sort(
-      (a, b) => scoreRoadEdge(state, b, active.id) - scoreRoadEdge(state, a, active.id),
-    )[0];
+    const bestEdge = pickByScore(legalRoads, (id) => scoreRoadEdge(state, id, active.id), level, rng);
     return { type: 'build_road', edgeId: bestEdge };
   }
 
@@ -663,7 +718,7 @@ export function stepBot(
   state: GameState,
   rng: () => number = Math.random,
 ): GameState {
-  const action = decideBotAction(state);
+  const action = decideBotAction(state, rng);
   if (!action) {
     return state;
   }
@@ -788,7 +843,7 @@ export function decideBotTradeResponse(
   }
 
   // Try a 1:1 counter-offer if not already countered and bot sees a useful offered card
-  if (!offer.isCounter) {
+  if (!offer.isCounter && getBotLevel(bot) !== 'apprentice') {
     const wantedFromOffer = RESOURCE_ORDER.find(
       (res) => offer.offering[res] > 0 && (goal[res] ?? 0) > bot.resources[res],
     );

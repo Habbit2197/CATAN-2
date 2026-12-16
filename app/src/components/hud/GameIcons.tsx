@@ -18,7 +18,14 @@ export type GameIconName =
   | 'compass'
   | 'hand'
   | 'hourglass'
-  | 'spark';
+  | 'spark'
+  | 'close'
+  | 'back'
+  | 'book'
+  | 'helm'
+  | 'lantern'
+  | 'sound'
+  | 'muted';
 
 const PATHS: Readonly<Record<GameIconName, string>> = {
   dice: 'M5 4h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z M7.5 8.5h.01 M12.5 13.5h.01 M10 11h.01 M17 8.5l3 1.2a1.6 1.6 0 0 1 .9 2l-2.6 6.6',
@@ -37,6 +44,13 @@ const PATHS: Readonly<Record<GameIconName, string>> = {
   hand: 'M7 11V6a1.5 1.5 0 0 1 3 0v4 M10 10V4.5a1.5 1.5 0 0 1 3 0V10 M13 10V5.5a1.5 1.5 0 0 1 3 0V12 M16 9.5a1.5 1.5 0 0 1 3 0V14c0 4-3 7-7 7s-6-2-7.5-5L3 13a1.5 1.5 0 0 1 2.4-1.8L7 13',
   hourglass: 'M6 3h12 M6 21h12 M7 3c0 5 5 6 5 9s-5 4-5 9 M17 3c0 5-5 6-5 9s5 4 5 9',
   spark: 'M12 3v4 M12 17v4 M3 12h4 M17 12h4 M6 6l2.5 2.5 M15.5 15.5 18 18 M6 18l2.5-2.5 M15.5 8.5 18 6',
+  close: 'M6 6l12 12 M18 6 6 18',
+  back: 'M14.5 5 8 12l6.5 7',
+  book: 'M12 6.5C9.5 4.8 6.5 4.5 3.5 5v13.5c3-.5 6-.2 8.5 1.5 2.5-1.7 5.5-2 8.5-1.5V5c-3-.5-6-.2-8.5 1.5Z M12 6.5V20',
+  helm: 'M12 18a6 6 0 1 0 0-12 6 6 0 0 0 0 12Z M12 13.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Z M12 2.5v8 M12 13.5v8 M2.5 12h8 M13.5 12h8 M5.3 5.3l5.6 5.6 M13.1 13.1l5.6 5.6 M18.7 5.3l-5.6 5.6 M10.9 13.1l-5.6 5.6',
+  lantern: 'M9 6a3 3 0 0 1 6 0 M8 6h8l1.5 3v8L16 20H8l-1.5-3V9Z M6.5 9h11 M6.5 17h11 M12 11.5c1.6 1.6 1.6 3.4 0 4-1.6-.6-1.6-2.4 0-4Z',
+  sound: 'M11 5 6 9H2v6h4l5 4Z M15.5 8.5a5 5 0 0 1 0 7 M19 5a10 10 0 0 1 0 14',
+  muted: 'M11 5 6 9H2v6h4l5 4Z M22 9l-6 6 M16 9l6 6',
 };
 
 export function GameIcon({

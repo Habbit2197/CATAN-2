@@ -1,0 +1,500 @@
+import { useState } from 'react';
+import type { ReactNode } from 'react';
+import { BOT_LEVELS } from '../../core/botPlayer.ts';
+import { CAPTAIN_ORDER, getCaptainDef } from '../../core/captains.ts';
+import type { CaptainId } from '../../core/captains.ts';
+import { DEFAULT_PLAYER_PRESETS } from '../../core/gameEngine.ts';
+import { DEFAULT_GAME_OPTIONS } from '../../core/gameOptions.ts';
+import type { GameOptions } from '../../core/gameOptions.ts';
+import type { BotLevel, PlayerConfig } from '../../core/types.ts';
+import type { useMultiplayerGame } from '../../hooks/useMultiplayerGame.ts';
+import { playUiTap } from '../../utils/soundEffects.ts';
+import { CaptainEmblem } from '../CaptainEmblem.tsx';
+import { GameIcon } from '../hud/GameIcons.tsx';
+import type { GameIconName } from '../hud/GameIcons.tsx';
+import { GameOptionsPicker } from '../hud/GameOptionsPicker.tsx';
+import { SoundToggle } from '../hud/SoundToggle.tsx';
+import { CaptainPicker } from './CaptainPicker.tsx';
+import { HowToPlayModal } from './HowToPlayModal.tsx';
+import { MenuBackdrop } from './MenuBackdrop.tsx';
+import './menu.css';
+
+type Multiplayer = ReturnType<typeof useMultiplayerGame>;
+type LocalMode = 'vs_bots' | 'pass_and_play';
+type View = 'menu' | LocalMode | 'online';
+
+const MENU_ENTRIES: readonly {
+  readonly view: Exclude<View, 'menu'>;
+  readonly icon: GameIconName;
+  readonly title: string;
+  readonly hint: string;
+}[] = [
+  { view: 'vs_bots', icon: 'helm', title: 'Contra la IA', hint: 'Tú frente a 2 o 3 capitanes rivales' },
+  { view: 'pass_and_play', icon: 'hand', title: 'Pasa y juega', hint: 'Varias personas, un dispositivo' },
+  { view: 'online', icon: 'compass', title: 'Online', hint: 'Crea una sala o únete con un código' },
+];
+
+const BOT_LEVEL_LABELS: Readonly<Record<BotLevel, { readonly title: string; readonly hint: string }>> = {
+  apprentice: { title: 'Aprendiz', hint: 'Comete errores' },
+  navigator: { title: 'Navegante', hint: 'Juego sólido' },
+  strategist: { title: 'Gran Estratega', hint: 'Planifica a fondo' },
+};
+
+/** Request failures already reach the player through `mp.error`. */
+function ignoreRejection(promise: Promise<unknown>): void {
+  promise.catch(() => {});
+}
+
+function Choice<T extends string | number>({
+  label,
+  options,
+  value,
+  onChange,
+}: {
+  readonly label: string;
+  readonly options: readonly { readonly value: T; readonly title: string; readonly hint?: string }[];
+  readonly value: T;
+  readonly onChange: (next: T) => void;
+}) {
+  return (
+    <div className="game-options" role="group" aria-label={label}>
+      <span className="trade-label">{label}</span>
+      <div className="option-row">
+        {options.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            className={`option-btn ${option.value === value ? 'is-active' : ''}`}
+            aria-pressed={option.value === value}
+            onClick={() => {
+              playUiTap();
+              onChange(option.value);
+            }}
+          >
+            <strong>{option.title}</strong>
+            {option.hint && <small>{option.hint}</small>}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const SEAT_OPTIONS = [
+  { value: 3, title: '3 navegantes' },
+  { value: 4, title: '4 navegantes' },
+] as const;
+
+function Panel({
+  title,
+  onBack,
+  backLabel,
+  sound,
+  footer,
+  children,
+}: {
+  readonly title: string;
+  readonly onBack: () => void;
+  readonly backLabel: string;
+  readonly sound: ReactNode;
+  readonly footer: ReactNode;
+  readonly children: ReactNode;
+}) {
+  return (
+    <section className="brass-panel setup-panel" aria-label={title}>
+      <header className="panel-head">
+        <button type="button" className="icon-btn" onClick={onBack} aria-label={backLabel}>
+          <GameIcon name="back" size={20} />
+        </button>
+        <h1>{title}</h1>
+        {sound}
+      </header>
+      <div className="panel-body">{children}</div>
+      <footer className="panel-foot">{footer}</footer>
+    </section>
+  );
+}
+
+function LocalSetup({
+  mode,
+  sound,
+  onBack,
+  onStart,
+}: {
+  readonly mode: LocalMode;
+  readonly sound: ReactNode;
+  readonly onBack: () => void;
+  readonly onStart: (players: readonly PlayerConfig[], options: GameOptions) => void;
+}) {
+  const vsBots = mode === 'vs_bots';
+  const [seats, setSeats] = useState<3 | 4>(4);
+  const [botLevel, setBotLevel] = useState<BotLevel>('navigator');
+  const [options, setOptions] = useState<GameOptions>(DEFAULT_GAME_OPTIONS);
+  const [crew, setCrew] = useState(() =>
+    DEFAULT_PLAYER_PRESETS.map((preset, idx) => ({
+      ...preset,
+      captainId: CAPTAIN_ORDER[idx % CAPTAIN_ORDER.length],
+    })),
+  );
+  const [selectedSeat, setSelectedSeat] = useState(0);
+  const activeSeat = Math.min(selectedSeat, seats - 1);
+  const selected = crew[activeSeat];
+
+  const updateSeat = (index: number, patch: { name?: string; captainId?: CaptainId }) => {
+    setCrew((prev) => prev.map((seat, idx) => (idx === index ? { ...seat, ...patch } : seat)));
+  };
+
+  const start = () => {
+    onStart(
+      crew.slice(0, seats).map((seat, idx): PlayerConfig => {
+        const name = seat.name.trim();
+        return vsBots && idx > 0
+          ? { ...seat, name: `${name || `Bot ${idx}`} (IA)`, isBot: true, botLevel }
+          : { ...seat, name: name || `Navegante ${idx + 1}`, isBot: false };
+      }),
+      options,
+    );
+  };
+
+  return (
+    <Panel
+      title={vsBots ? 'Contra la IA' : 'Pasa y juega'}
+      onBack={onBack}
+      backLabel="Volver al menú"
+      sound={sound}
+      footer={
+        <button type="button" className="primary-cta-btn cta-roll" onClick={start}>
+          Zarpar
+        </button>
+      }
+    >
+      <Choice label="Tripulación" options={SEAT_OPTIONS} value={seats} onChange={setSeats} />
+      {vsBots && (
+        <Choice
+          label="Dificultad de la IA"
+          options={BOT_LEVELS.map((level) => ({ value: level, ...BOT_LEVEL_LABELS[level] }))}
+          value={botLevel}
+          onChange={setBotLevel}
+        />
+      )}
+      <GameOptionsPicker value={options} onChange={setOptions} />
+
+      <div className="crew-list" role="group" aria-label="Navegantes">
+        {crew.slice(0, seats).map((seat, idx) => (
+          <div key={seat.id} className={`crew-seat ${idx === activeSeat ? 'is-active' : ''}`}>
+            <span className="start-player-dot" style={{ backgroundColor: seat.color }} aria-hidden="true" />
+            <input
+              type="text"
+              maxLength={16}
+              value={seat.name}
+              onFocus={() => setSelectedSeat(idx)}
+              onChange={(e) => updateSeat(idx, { name: e.target.value })}
+              placeholder={`Navegante ${idx + 1}`}
+              aria-label={vsBots && idx > 0 ? `Nombre de la IA ${idx}` : `Nombre del navegante ${idx + 1}`}
+            />
+            <button
+              type="button"
+              className="crew-captain"
+              aria-pressed={idx === activeSeat}
+              aria-label={`Elegir Capitán de ${seat.name || `Navegante ${idx + 1}`}: ${getCaptainDef(seat.captainId).name}`}
+              onClick={() => {
+                playUiTap();
+                setSelectedSeat(idx);
+              }}
+            >
+              <CaptainEmblem captainId={seat.captainId} size={22} />
+            </button>
+          </div>
+        ))}
+      </div>
+
+      <CaptainPicker
+        label={`Capitán de ${selected.name.trim() || `Navegante ${activeSeat + 1}`}`}
+        value={selected.captainId}
+        onChange={(captainId) => updateSeat(activeSeat, { captainId })}
+      />
+    </Panel>
+  );
+}
+
+function OnlineSetup({
+  mp,
+  sound,
+  onBack,
+}: {
+  readonly mp: Multiplayer;
+  readonly sound: ReactNode;
+  readonly onBack: () => void;
+}) {
+  const [tab, setTab] = useState<'create' | 'join'>('create');
+  const [seats, setSeats] = useState<3 | 4>(4);
+  const [options, setOptions] = useState<GameOptions>(DEFAULT_GAME_OPTIONS);
+  const [name, setName] = useState(DEFAULT_PLAYER_PRESETS[0].name);
+  const [captainId, setCaptainId] = useState<CaptainId>(CAPTAIN_ORDER[0]);
+  const [code, setCode] = useState('');
+  const canJoin = !mp.connecting && code.trim().length === 4;
+
+  const submit = () => {
+    if (tab === 'create') {
+      ignoreRejection(mp.createRoom(name, seats, captainId, options));
+    } else if (canJoin) {
+      // joinRoom has no captain field: the choice is sent once seated
+      ignoreRejection(mp.joinRoom(code, name).then(() => mp.selectCaptain(captainId)));
+    }
+  };
+
+  return (
+    <Panel
+      title="Online"
+      onBack={onBack}
+      backLabel="Volver al menú"
+      sound={sound}
+      footer={
+        <>
+          {mp.error && (
+            <div className="error-banner" role="alert">
+              {mp.error}
+            </div>
+          )}
+          <button
+            type="button"
+            className="primary-cta-btn cta-roll"
+            disabled={tab === 'create' ? mp.connecting : !canJoin}
+            onClick={submit}
+          >
+            {mp.connecting ? 'Conectando…' : tab === 'create' ? 'Crear sala' : 'Unirme a la sala'}
+          </button>
+        </>
+      }
+    >
+      <Choice
+        label="Sala"
+        options={[
+          { value: 'create', title: 'Crear', hint: 'Invita con un código' },
+          { value: 'join', title: 'Unirme', hint: 'Ya tengo un código' },
+        ]}
+        value={tab}
+        onChange={setTab}
+      />
+
+      <label className="menu-field">
+        <span className="trade-label">Tu nombre</span>
+        <input type="text" maxLength={16} value={name} onChange={(e) => setName(e.target.value)} placeholder="Navegante" />
+      </label>
+
+      {tab === 'create' ? (
+        <>
+          <Choice label="Tripulación" options={SEAT_OPTIONS} value={seats} onChange={setSeats} />
+          <GameOptionsPicker value={options} onChange={setOptions} />
+          <p className="setup-note">
+            En Online solo navegan personas. La dificultad de la IA se elige en «Contra la IA».
+          </p>
+        </>
+      ) : (
+        <label className="menu-field">
+          <span className="trade-label">Código de la sala</span>
+          <input
+            type="text"
+            className="menu-code"
+            maxLength={4}
+            value={code}
+            onChange={(e) => setCode(e.target.value.toUpperCase())}
+            placeholder="ABCD"
+            autoCapitalize="characters"
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+      )}
+
+      <CaptainPicker label="Tu Capitán" value={captainId} onChange={setCaptainId} />
+    </Panel>
+  );
+}
+
+function OnlineLobby({
+  mp,
+  sound,
+  room,
+}: {
+  readonly mp: Multiplayer;
+  readonly sound: ReactNode;
+  readonly room: NonNullable<Multiplayer['room']>;
+}) {
+  const isHost = room.hostPlayerId === mp.playerId;
+  const canStart = room.players.length >= 3;
+  const me = room.players.find((p) => p.id === mp.playerId);
+
+  return (
+    <Panel
+      title={`Sala ${room.code}`}
+      onBack={mp.leaveRoom}
+      backLabel="Salir de la sala"
+      sound={sound}
+      footer={
+        <>
+          {mp.error && (
+            <div className="error-banner" role="alert">
+              {mp.error}
+            </div>
+          )}
+          <button
+            type="button"
+            className={`primary-cta-btn ${isHost && canStart ? 'cta-roll' : 'cta-waiting'}`}
+            disabled={!isHost || !canStart}
+            onClick={() => ignoreRejection(mp.startGame())}
+          >
+            {!canStart ? 'Faltan navegantes (mínimo 3)' : isHost ? 'Zarpar' : 'Esperando al anfitrión…'}
+          </button>
+        </>
+      }
+    >
+      <p className="setup-note">
+        {mp.connected
+          ? `Comparte el código ${room.code}. A bordo: ${room.players.length} de ${room.maxPlayers}.`
+          : 'Conexión perdida. Reconectando…'}
+      </p>
+
+      <ul className="crew-list is-single">
+        {room.players.map((p) => (
+          <li key={p.id} className={`crew-seat ${p.id === mp.playerId ? 'is-active' : ''}`}>
+            <span className="start-player-dot" style={{ backgroundColor: p.color }} aria-hidden="true" />
+            <span className="crew-name">
+              <strong>{p.name}</strong>
+              <small>
+                {[
+                  getCaptainDef(p.captainId).name,
+                  p.isHost && 'anfitrión',
+                  p.id === mp.playerId && 'tú',
+                  !p.connected && 'sin conexión',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </small>
+            </span>
+            <CaptainEmblem captainId={p.captainId} size={22} />
+          </li>
+        ))}
+      </ul>
+
+      {room.options && (
+        <GameOptionsPicker
+          value={room.options}
+          onChange={isHost ? (next) => ignoreRejection(mp.updateRoomOptions(next)) : undefined}
+        />
+      )}
+
+      {me && (
+        <CaptainPicker
+          label="Tu Capitán"
+          value={me.captainId}
+          onChange={(captainId) => ignoreRejection(mp.selectCaptain(captainId))}
+        />
+      )}
+    </Panel>
+  );
+}
+
+export function StartScreen({
+  mp,
+  isMuted,
+  onToggleMute,
+  onStartLocal,
+}: {
+  readonly mp: Multiplayer;
+  readonly isMuted: boolean;
+  readonly onToggleMute: () => void;
+  readonly onStartLocal: (players: readonly PlayerConfig[], options: GameOptions) => void;
+}) {
+  const [view, setView] = useState<View>('menu');
+  const [isGuideOpen, setIsGuideOpen] = useState(false);
+
+  const go = (next: View) => {
+    playUiTap();
+    mp.clearError();
+    setView(next);
+  };
+
+  const sound = <SoundToggle isMuted={isMuted} onToggle={onToggleMute} />;
+
+  let content: ReactNode;
+  if (mp.room && !mp.room.started) {
+    content = <OnlineLobby mp={mp} sound={sound} room={mp.room} />;
+  } else if (view === 'online') {
+    content = <OnlineSetup mp={mp} sound={sound} onBack={() => go('menu')} />;
+  } else if (view !== 'menu') {
+    content = (
+      <LocalSetup
+        key={view}
+        mode={view}
+        sound={sound}
+        onBack={() => go('menu')}
+        onStart={onStartLocal}
+      />
+    );
+  } else {
+    content = (
+      <div className="main-menu">
+        <div className="menu-sound">{sound}</div>
+        <h1 className="menu-title">
+          Islas de <span>Obsidiana</span>
+        </h1>
+        <nav className="brass-panel menu-panel" aria-label="Menú principal">
+          {mp.savedSession && (
+            <button
+              type="button"
+              className="menu-entry is-resume"
+              disabled={mp.connecting}
+              onClick={() => {
+                playUiTap();
+                ignoreRejection(mp.resumeSavedSession());
+              }}
+            >
+              <GameIcon name="anchor" size={24} />
+              <span>
+                <strong>Volver a la sala {mp.savedSession.roomCode}</strong>
+                <small>Como {mp.savedSession.playerName}</small>
+              </span>
+            </button>
+          )}
+          {MENU_ENTRIES.map((entry) => (
+            <button key={entry.view} type="button" className="menu-entry" onClick={() => go(entry.view)}>
+              <GameIcon name={entry.icon} size={24} />
+              <span>
+                <strong>{entry.title}</strong>
+                <small>{entry.hint}</small>
+              </span>
+            </button>
+          ))}
+          <button
+            type="button"
+            className="menu-entry"
+            onClick={() => {
+              playUiTap();
+              setIsGuideOpen(true);
+            }}
+          >
+            <GameIcon name="book" size={24} />
+            <span>
+              <strong>Cómo jugar</strong>
+              <small>Las reglas en cinco pestañas</small>
+            </span>
+          </button>
+          {mp.error && (
+            <div className="error-banner" role="alert">
+              {mp.error}
+            </div>
+          )}
+        </nav>
+      </div>
+    );
+  }
+
+  return (
+    <div className="menu-shell">
+      <MenuBackdrop />
+      {content}
+      {isGuideOpen && <HowToPlayModal onClose={() => setIsGuideOpen(false)} />}
+    </div>
+  );
+}

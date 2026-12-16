@@ -96,6 +96,8 @@ type GestureState =
 const MIN_SCALE = 0.75;
 const MAX_SCALE = 2.8;
 const DRAG_THRESHOLD_PX = 6;
+/** Above this many targets (opening settlements) only the focused spot shows a ghost. */
+const MAX_IDLE_GHOSTS = 16;
 const EMPTY_IDS: readonly string[] = [];
 /** Joins id lists into memo keys; ids themselves may contain '|' (edge ids do). */
 const KEY_SEPARATOR = '\n';
@@ -397,6 +399,63 @@ const TilesLayer = memo(function TilesLayer({ geo }: { readonly geo: BoardGeomet
     <g pointerEvents="none">
       {geo.hexes.map((hex) => (
         <TileView key={hex.id} hex={hex} hexSize={geo.hexSize} />
+      ))}
+    </g>
+  );
+});
+
+/** One translucent piece standing on a vertex or lying along an edge. */
+function GhostShape({
+  geo,
+  ghost,
+}: {
+  readonly geo: BoardGeometry;
+  readonly ghost: GhostPiece;
+}) {
+  if (ghost.kind === 'edge') {
+    const edge = geo.edges.find((e) => e.id === ghost.id);
+    return edge ? (
+      <Road3D
+        x1={edge.a.x}
+        y1={edge.a.y}
+        x2={edge.b.x}
+        y2={edge.b.y}
+        color={ghost.color}
+        hexSize={geo.hexSize}
+        ghost
+      />
+    ) : null;
+  }
+  const pos = geo.vertexPos[ghost.id];
+  if (!pos) return null;
+  const Piece = ghost.piece === 'city' ? City3D : Settlement3D;
+  return (
+    <g transform={`translate(${pos.x} ${pos.y})`}>
+      <Piece color={ghost.color} hexSize={geo.hexSize} ghost />
+    </g>
+  );
+}
+
+/** Faint preview of the armed piece on every legal spot, so touch users see it without hover. */
+const IdleGhosts = memo(function IdleGhosts({
+  geo,
+  idsKey,
+  piece,
+  color,
+}: {
+  readonly geo: BoardGeometry;
+  readonly idsKey: string;
+  readonly piece: GhostPiece['piece'];
+  readonly color: string;
+}) {
+  return (
+    <g className="piece-ghost-idle">
+      {idsKey.split(KEY_SEPARATOR).map((id) => (
+        <GhostShape
+          key={id}
+          geo={geo}
+          ghost={{ kind: piece === 'road' ? 'edge' : 'vertex', id, piece, color }}
+        />
       ))}
     </g>
   );
@@ -837,8 +896,15 @@ export function HexBoard({
     return null;
   }, [buildMode, ghost, ghostColor, hovered, isEdgeTarget, isVertexTarget]);
 
-  const ghostEdge = effectiveGhost?.kind === 'edge' ? geo.edges.find((e) => e.id === effectiveGhost.id) : undefined;
-  const ghostVertex = effectiveGhost?.kind === 'vertex' ? geo.vertexPos[effectiveGhost.id] : undefined;
+  const targetIds = buildMode === 'road' ? pulseEdges : pulseVertexIds;
+  const showIdleGhosts =
+    Boolean(ghostColor) && targetIds.length > 0 && targetIds.length <= MAX_IDLE_GHOSTS;
+  const idleGhostKey = showIdleGhosts
+    ? targetIds
+        .filter((t) => t.id !== effectiveGhost?.id)
+        .map((t) => t.id)
+        .join(KEY_SEPARATOR)
+    : '';
 
   const hoverHex = currentHighlight?.kind === 'hex' ? geo.hexById[currentHighlight.id] : undefined;
   const hoverEdge =
@@ -1028,31 +1094,6 @@ export function HexBoard({
                 </g>
               )}
 
-              {/* Ghost preview */}
-              {effectiveGhost && (ghostEdge || ghostVertex) && (
-                <g className="piece-ghost" pointerEvents="none">
-                  {ghostEdge && (
-                    <Road3D
-                      x1={ghostEdge.a.x}
-                      y1={ghostEdge.a.y}
-                      x2={ghostEdge.b.x}
-                      y2={ghostEdge.b.y}
-                      color={effectiveGhost.color}
-                      hexSize={hexSize}
-                    />
-                  )}
-                  {ghostVertex && (
-                    <g transform={`translate(${ghostVertex.x} ${ghostVertex.y})`}>
-                      {effectiveGhost.piece === 'city' ? (
-                        <City3D color={effectiveGhost.color} hexSize={hexSize} ghost />
-                      ) : (
-                        <Settlement3D color={effectiveGhost.color} hexSize={hexSize} ghost />
-                      )}
-                    </g>
-                  )}
-                </g>
-              )}
-
               <HitLayer
                 geo={geo}
                 legalVertexKey={pulseVertexIds.map((v) => v.id).join(KEY_SEPARATOR)}
@@ -1132,7 +1173,7 @@ export function HexBoard({
                   );
                 })}
                 {pulseEdges.map((edge) => (
-                  <g key={edge.id}>
+                  <g key={edge.id} opacity={edge.id === effectiveGhost?.id ? 0.35 : undefined}>
                     <line
                       x1={edge.a.x}
                       y1={edge.a.y}
@@ -1169,6 +1210,20 @@ export function HexBoard({
                     <circle cx={v.x} cy={v.y} r={11 * k} fill="none" stroke="#ffd866" strokeWidth={2.6 * k} />
                   </g>
                 ))}
+              </svg>
+            )}
+
+            {/* Ghost pieces sit above the pulses so the preview is never painted over */}
+            {(idleGhostKey || effectiveGhost) && (
+              <svg viewBox={geo.viewBox} className="board-layer board-fx-ghost" aria-hidden="true">
+                {idleGhostKey && buildMode && ghostColor && (
+                  <IdleGhosts geo={geo} idsKey={idleGhostKey} piece={buildMode} color={ghostColor} />
+                )}
+                {effectiveGhost && (
+                  <g className="piece-ghost" data-ghost-id={effectiveGhost.id}>
+                    <GhostShape geo={geo} ghost={effectiveGhost} />
+                  </g>
+                )}
               </svg>
             )}
           </div>

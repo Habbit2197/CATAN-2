@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BOT_LEVELS,
   decideBotDiscard,
   decideBotTradeResponse,
   getNextPendingBotDiscarder,
+  getNextPendingBotTradeResponder,
   respondBotDiscard,
   respondBotToTradeOffer,
   runBotTurn,
@@ -23,6 +25,7 @@ import {
   endTurn,
   filterStateForPlayer,
   getActivePlayer,
+  getGameSummary,
   getLegalCityVertices,
   getLegalRoadEdges,
   getLegalRobberHexIds,
@@ -49,8 +52,9 @@ import {
   TRADE_ACTION_TYPES,
   tradeWithBank,
 } from './gameEngine.ts';
+import { DEFAULT_GAME_OPTIONS, normalizeGameOptions, VICTORY_TARGETS } from './gameOptions.ts';
 import { generateBoard } from './hexMath.ts';
-import type { GameState, ManeuverCardType } from './types.ts';
+import type { BotLevel, GameState, ManeuverCardType } from './types.ts';
 
 function createSeededRng(seed: number): () => number {
   let state = seed >>> 0;
@@ -70,6 +74,147 @@ function completeSetup(initial: GameState): GameState {
   }
   return state;
 }
+
+describe('match options & end-of-game summary', () => {
+  it('normalizes untrusted options and falls back to the given base', () => {
+    expect(normalizeGameOptions(undefined)).toEqual(DEFAULT_GAME_OPTIONS);
+    expect(normalizeGameOptions({ victoryTarget: 1, mapMode: 'x' })).toEqual(DEFAULT_GAME_OPTIONS);
+    expect(normalizeGameOptions({ victoryTarget: 12, mapMode: 'random' })).toEqual({
+      victoryTarget: 12,
+      mapMode: 'random',
+    });
+    expect(
+      normalizeGameOptions({ mapMode: 'random' }, { victoryTarget: 8, mapMode: 'balanced' }),
+    ).toEqual({ victoryTarget: 8, mapMode: 'random' });
+  });
+
+  it('plays full bot games to each victory target with a consistent summary', () => {
+    for (const target of VICTORY_TARGETS) {
+      const rng = createSeededRng(900 + target);
+      let state = createGameState(
+        generateBoard(rng, 'random'),
+        DEFAULT_PLAYER_PRESETS.map((p) => ({ ...p, isBot: true })),
+        target,
+        rng,
+      );
+      for (let guard = 0; guard < 20000 && state.phase !== 'GAME_OVER'; guard++) {
+        const discarder = getNextPendingBotDiscarder(state);
+        const responder = getNextPendingBotTradeResponder(state);
+        state = discarder
+          ? respondBotDiscard(state, discarder.id)
+          : responder
+            ? respondBotToTradeOffer(state, responder.id)
+            : stepBot(state, rng);
+      }
+      expect(state.phase).toBe('GAME_OVER');
+
+      const summary = getGameSummary(state);
+      expect(summary.ranking[0].playerId).toBe(state.winnerId);
+      expect(summary.ranking[0].place).toBe(1);
+      expect(summary.ranking[0].points.total).toBeGreaterThanOrEqual(target);
+      for (const entry of summary.ranking) {
+        const player = state.players.find((p) => p.id === entry.playerId)!;
+        expect(entry.points.total).toBe(player.victoryPoints);
+      }
+      expect(summary.turnsPlayed).toBe(state.turnSequence);
+      expect(summary.ranking.reduce((sum, e) => sum + e.turnsPlayed, 0)).toBe(state.turnSequence);
+    }
+  });
+
+  it('counts a trade between navigators once in the table total and ranks ties together', () => {
+    let state = createGameState(
+      generateBoard(createSeededRng(3)),
+      DEFAULT_PLAYER_PRESETS,
+      10,
+      createSeededRng(3),
+    );
+    state = { ...completeSetup(state), phase: 'MAIN_ACTION' };
+    state = {
+      ...state,
+      players: state.players.map((p) => ({
+        ...p,
+        resources: { wood: 5, brick: 5, sheep: 0, wheat: 0, ore: 0 },
+      })),
+    };
+    state = applyPlayerTradeAction(state, {
+      type: TRADE_ACTION_TYPES.PROPOSE,
+      playerId: 'p1',
+      toPlayerId: 'p2',
+      offering: { ...createEmptyHand(), wood: 1 },
+      requesting: { ...createEmptyHand(), brick: 1 },
+    });
+    state = applyPlayerTradeAction(state, { type: TRADE_ACTION_TYPES.ACCEPT, playerId: 'p2' });
+    state = tradeWithBank(state, 'wood', 'ore');
+
+    const summary = getGameSummary(state);
+    expect(summary.tradesClosed).toBe(2);
+    const tradesOf = (id: string) => summary.ranking.find((e) => e.playerId === id)?.tradesClosed;
+    expect(tradesOf('p1')).toBe(2);
+    expect(tradesOf('p2')).toBe(1);
+    // Everyone has 2 settlements: shared first place until somebody wins.
+    expect(summary.ranking.map((e) => e.place)).toEqual([1, 1, 1, 1]);
+    const won = getGameSummary({ ...state, winnerId: 'p3' });
+    expect(won.ranking.map((e) => e.place)).toEqual([1, 2, 2, 2]);
+  });
+});
+
+describe('bot levels, 2-player games & turn-start victory', () => {
+  function playOut(levels: readonly BotLevel[], seed: number): GameState {
+    const rng = createSeededRng(seed);
+    let state = createGameState(
+      generateBoard(rng),
+      levels.map((botLevel, i) => ({ ...DEFAULT_PLAYER_PRESETS[i], isBot: true, botLevel })),
+      10,
+      rng,
+    );
+    for (let guard = 0; guard < 20000 && state.phase !== 'GAME_OVER'; guard++) {
+      const discarder = getNextPendingBotDiscarder(state);
+      state = discarder ? respondBotDiscard(state, discarder.id) : stepBot(state, rng);
+    }
+    return state;
+  }
+
+  it('finishes 2-player games at every level', () => {
+    for (const level of BOT_LEVELS) {
+      const state = playOut([level, level], 41);
+      expect(state.phase).toBe('GAME_OVER');
+      expect(state.players.map((p) => p.botLevel)).toEqual([level, level]);
+    }
+  });
+
+  it('makes higher levels win clearly more often', () => {
+    const winRate = (strong: BotLevel, weak: BotLevel) => {
+      let wins = 0;
+      const games = 120;
+      for (let g = 0; g < games; g++) {
+        // Alternate seats so turn order does not bias the result
+        const strongSeat = g % 2;
+        const state = playOut(strongSeat === 0 ? [strong, weak] : [weak, strong], 5000 + g * 97);
+        if (state.winnerId === `p${strongSeat + 1}`) wins++;
+      }
+      return wins / games;
+    };
+    const nav = winRate('navigator', 'apprentice');
+    const strat = winRate('strategist', 'navigator');
+    console.log('winrates', nav, strat);
+    expect(nav).toBeGreaterThan(0.6);
+    expect(strat).toBeGreaterThan(0.55);
+  });
+
+  it('awards the game at the start of a turn when the points arrived during a rival turn', () => {
+    let state = completeSetup(
+      createGameState(generateBoard(createSeededRng(9)), DEFAULT_PLAYER_PRESETS, 10),
+    );
+    state = {
+      ...state,
+      phase: 'MAIN_ACTION',
+      players: state.players.map((p) => (p.id === 'p2' ? { ...p, victoryPoints: 10 } : p)),
+    };
+    const next = endTurn(state);
+    expect(next.phase).toBe('GAME_OVER');
+    expect(next.winnerId).toBe('p2');
+  });
+});
 
 describe('gameEngine core & advanced rules', () => {
   it('runs 4-player snake draft setup, enforces distance rule, and grants round-2 resources', () => {

@@ -26,6 +26,11 @@ import {
   TRADE_ACTION_TYPES,
   tradeWithBank,
 } from '../../app/src/core/gameEngine.ts';
+import {
+  DEFAULT_GAME_OPTIONS,
+  normalizeGameOptions,
+} from '../../app/src/core/gameOptions.ts';
+import type { GameOptions } from '../../app/src/core/gameOptions.ts';
 import { generateBoard } from '../../app/src/core/hexMath.ts';
 import type { GameState, PlayerConfig } from '../../app/src/core/types.ts';
 import type {
@@ -43,13 +48,15 @@ interface InternalRoomPlayer {
   readonly sessionToken: string;
   socketId: string | null;
   connected: boolean;
+  ready: boolean;
 }
 
 interface InternalRoom {
   readonly code: string;
-  readonly hostPlayerId: string;
+  hostPlayerId: string;
   readonly maxPlayers: 3 | 4;
   readonly players: InternalRoomPlayer[];
+  options: GameOptions;
   gameState: GameState | null;
 }
 
@@ -89,12 +96,14 @@ export class RoomManager {
       captainId: p.captainId,
       connected: p.connected,
       isHost: p.id === room.hostPlayerId,
+      ready: p.id === room.hostPlayerId || (p.ready && p.connected),
     }));
     return {
       code: room.code,
       hostPlayerId: room.hostPlayerId,
       maxPlayers: room.maxPlayers,
       started: room.gameState !== null,
+      options: room.options,
       players,
     };
   }
@@ -115,6 +124,7 @@ export class RoomManager {
     playerName: string,
     maxPlayers: 3 | 4 = 4,
     captainId: CaptainId = CAPTAIN_ORDER[0],
+    options: Partial<GameOptions> = DEFAULT_GAME_OPTIONS,
   ): SessionJoinPayload {
     const code = this.generateUniqueRoomCode();
     const hostPreset = DEFAULT_PLAYER_PRESETS[0];
@@ -126,6 +136,7 @@ export class RoomManager {
       sessionToken: randomUUID(),
       socketId,
       connected: true,
+      ready: false,
     };
 
     const room: InternalRoom = {
@@ -133,6 +144,7 @@ export class RoomManager {
       hostPlayerId: hostPlayer.id,
       maxPlayers,
       players: [hostPlayer],
+      options: normalizeGameOptions(options),
       gameState: null,
     };
 
@@ -197,7 +209,10 @@ export class RoomManager {
       throw new Error('La sala ya está completa.');
     }
 
-    const nextIndex = room.players.length;
+    // First free seat: someone may have left the lobby before this player arrived.
+    const nextIndex = DEFAULT_PLAYER_PRESETS.findIndex(
+      (_, index) => !room.players.some((p) => p.id === `p${index + 1}`),
+    );
     const preset = DEFAULT_PLAYER_PRESETS[nextIndex];
     const newPlayer: InternalRoomPlayer = {
       id: `p${nextIndex + 1}`,
@@ -207,6 +222,7 @@ export class RoomManager {
       sessionToken: randomUUID(),
       socketId,
       connected: true,
+      ready: false,
     };
 
     room.players.push(newPlayer);
@@ -247,6 +263,46 @@ export class RoomManager {
     return this.toSnapshot(room);
   }
 
+  /** Host-only lobby settings; omitted or unknown values keep the current choice. */
+  public updateRoomOptions(
+    roomCode: string,
+    requesterPlayerId: string,
+    options: Partial<GameOptions>,
+  ): RoomSnapshot {
+    const room = this.rooms.get(roomCode.toUpperCase());
+    if (!room) {
+      throw new Error('Sala no encontrada.');
+    }
+    if (room.hostPlayerId !== requesterPlayerId) {
+      throw new Error('Solo el anfitrión puede cambiar las opciones de la partida.');
+    }
+    if (room.gameState !== null) {
+      throw new Error('No puedes cambiar las opciones con la partida iniciada.');
+    }
+    room.options = normalizeGameOptions(options, room.options);
+    // The rules changed, so everyone has to confirm again.
+    for (const player of room.players) {
+      player.ready = false;
+    }
+    return this.toSnapshot(room);
+  }
+
+  public setReady(roomCode: string, playerId: string, ready: boolean): RoomSnapshot {
+    const room = this.rooms.get(roomCode.toUpperCase());
+    if (!room) {
+      throw new Error('Sala no encontrada.');
+    }
+    if (room.gameState !== null) {
+      throw new Error('La partida ya ha comenzado.');
+    }
+    const player = room.players.find((p) => p.id === playerId);
+    if (!player) {
+      throw new Error('Jugador no encontrado en la sala.');
+    }
+    player.ready = ready === true;
+    return this.toSnapshot(room);
+  }
+
   public startGame(
     roomCode: string,
     requesterPlayerId: string,
@@ -276,8 +332,13 @@ export class RoomManager {
       captainId: p.captainId,
     }));
 
-    const board = generateBoard(this.rng);
-    room.gameState = createGameState(board, configs, undefined, this.rng);
+    const board = generateBoard(this.rng, room.options.mapMode);
+    room.gameState = createGameState(
+      board,
+      configs,
+      room.options.victoryTarget,
+      this.rng,
+    );
 
     return {
       snapshot: this.toSnapshot(room),
@@ -457,6 +518,9 @@ export class RoomManager {
       if (room.players.length === 0) {
         this.rooms.delete(room.code);
         return null;
+      }
+      if (!room.players.some((p) => p.id === room.hostPlayerId)) {
+        room.hostPlayerId = room.players[0].id;
       }
       return this.toSnapshot(room);
     }

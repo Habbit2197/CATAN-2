@@ -128,4 +128,60 @@ describe('authoritative RoomManager', () => {
       expect(rejected.stateBySocketId.get('sock-1')?.activeTradeOffer).toBeNull();
     }
   });
+
+  it('lets only the host set match options before the start and applies them to the game', () => {
+    const manager = new RoomManager(createSeededRng(5));
+    const { room } = manager.createRoom('sock-1', 'Elena', 3, undefined, {
+      victoryTarget: 8,
+      mapMode: 'random',
+    });
+    expect(room.options).toEqual({ victoryTarget: 8, mapMode: 'random' });
+    manager.joinRoom('sock-2', room.code, 'Mateo');
+    manager.joinRoom('sock-3', room.code, 'Sofía');
+
+    expect(() => manager.updateRoomOptions(room.code, 'p2', { victoryTarget: 12 })).toThrow();
+    const updated = manager.updateRoomOptions(room.code, 'p1', { victoryTarget: 12 });
+    expect(updated.options).toEqual({ victoryTarget: 12, mapMode: 'random' });
+
+    // Unknown values from the wire never reach the game
+    const invalid = { victoryTarget: 1, mapMode: 'cheat' } as never;
+    expect(manager.updateRoomOptions(room.code, 'p1', invalid).options).toEqual(updated.options);
+
+    const state = manager.startGame(room.code, 'p1').stateBySocketId.get('sock-2');
+    expect(state?.victoryTarget).toBe(12);
+    expect(state?.board.mapMode).toBe('random');
+    expect(() => manager.updateRoomOptions(room.code, 'p1', { victoryTarget: 8 })).toThrow();
+  });
+
+  it('keeps defaults for clients that do not send options', () => {
+    const manager = new RoomManager(createSeededRng(6));
+    const { room } = manager.createRoom('sock-1', 'Elena', 3);
+    expect(room.options).toEqual({ victoryTarget: 10, mapMode: 'balanced' });
+  });
+
+  it('tracks ready state, reuses freed seats and hands the host role over', () => {
+    const manager = new RoomManager(createSeededRng(7));
+    const { room } = manager.createRoom('sock-1', 'Elena', 4);
+    manager.joinRoom('sock-2', room.code, 'Mateo');
+    manager.joinRoom('sock-3', room.code, 'Sofía');
+    const readyOf = (snap: { players: readonly { id: string; ready: boolean }[] }) =>
+      snap.players.map((p) => `${p.id}:${p.ready}`);
+
+    expect(readyOf(manager.setReady(room.code, 'p2', true))).toEqual(['p1:true', 'p2:true', 'p3:false']);
+    // Changing the rules asks everybody to confirm again
+    expect(readyOf(manager.updateRoomOptions(room.code, 'p1', { victoryTarget: 8 }))).toEqual([
+      'p1:true',
+      'p2:false',
+      'p3:false',
+    ]);
+
+    manager.leaveRoom('sock-2');
+    const rejoined = manager.joinRoom('sock-4', room.code, 'Lucas');
+    expect(rejoined.playerId).toBe('p2');
+    expect(new Set(rejoined.room.players.map((p) => p.color)).size).toBe(3);
+
+    const afterHostLeft = manager.leaveRoom('sock-1');
+    expect(afterHostLeft?.hostPlayerId).toBe('p3');
+    expect(() => manager.startGame(room.code, 'p3')).toThrow();
+  });
 });

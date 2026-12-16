@@ -1,4 +1,5 @@
 import type { CaptainId } from '../../app/src/core/captains.ts';
+import type { GameOptions } from '../../app/src/core/gameOptions.ts';
 import type {
   GameState,
   ResourceHand,
@@ -63,6 +64,8 @@ export interface RoomPlayerInfo {
   readonly captainId: CaptainId;
   readonly connected: boolean;
   readonly isHost: boolean;
+  /** Guests confirm in the lobby; the host is always ready. */
+  readonly ready: boolean;
 }
 
 export interface RoomSnapshot {
@@ -70,6 +73,7 @@ export interface RoomSnapshot {
   readonly hostPlayerId: string;
   readonly maxPlayers: 3 | 4;
   readonly started: boolean;
+  readonly options: GameOptions;
   readonly players: readonly RoomPlayerInfo[];
 }
 

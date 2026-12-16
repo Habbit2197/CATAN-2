@@ -14,6 +14,7 @@ import type {
   ResourceType,
   TradeOffer,
 } from '../core/types.ts';
+import { GameIcon } from './hud/GameIcons.tsx';
 import { ResourceIcon } from './ResourceIcon.tsx';
 import { RESOURCE_META, RESOURCE_ORDER } from './resourceMeta.ts';
 
@@ -153,7 +154,7 @@ export function TradeModal({
             onClick={onClose}
             aria-label="Cerrar comercio"
           >
-            ✕
+            <GameIcon name="close" size={16} />
           </button>
         </div>
 

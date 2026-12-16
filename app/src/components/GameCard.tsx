@@ -1,6 +1,9 @@
 import { useId } from 'react';
-import type { CSSProperties } from 'react';
+import type { CSSProperties, PointerEvent } from 'react';
+import { getCaptainDef } from '../core/captains.ts';
+import type { CaptainId } from '../core/captains.ts';
 import type { ResourceType } from '../core/types.ts';
+import { CaptainEmblem } from './CaptainEmblem.tsx';
 import { ResourceIcon } from './ResourceIcon.tsx';
 import { RESOURCE_META } from './resourceMeta.ts';
 
@@ -35,7 +38,19 @@ export type GameCardProps =
       readonly className?: string;
       readonly style?: CSSProperties;
       readonly onClick?: () => void;
+    }
+  | {
+      readonly variant: 'captain';
+      readonly captainId: CaptainId;
+      /** 'sm' shows name and emblem only; 'xl' adds the title and the full ability. */
+      readonly size?: 'sm' | 'xl';
+      readonly isActive?: boolean;
+      readonly className?: string;
+      readonly style?: CSSProperties;
+      readonly onClick?: () => void;
     };
+
+type CaptainCardProps = Extract<GameCardProps, { readonly variant: 'captain' }>;
 
 interface CostCardInfo {
   readonly title: string;
@@ -711,8 +726,160 @@ function ManeuverFrontArt({
   );
 }
 
+/** Printing ink of each captain card: the accent colour, dark enough for parchment. */
+const CAPTAIN_INK: Readonly<Record<CaptainId, string>> = {
+  cartographer: '#17495f',
+  merchant: '#6d4a12',
+  forger: '#41306b',
+  lookout: '#7c1f30',
+};
+
+const CARD_SERIF = "'Cormorant Garamond', Georgia, serif";
+
+/** Greedy word wrap for SVG text, which has no line breaking of its own. */
+function wrapWords(text: string, maxChars: number): readonly string[] {
+  const lines: string[] = [];
+  for (const word of text.split(' ')) {
+    const last = lines[lines.length - 1];
+    if (last !== undefined && last.length + word.length + 1 <= maxChars) {
+      lines[lines.length - 1] = `${last} ${word}`;
+    } else {
+      lines.push(word);
+    }
+  }
+  return lines;
+}
+
+function tiltCard(event: PointerEvent<HTMLElement>) {
+  const card = event.currentTarget;
+  const rect = card.getBoundingClientRect();
+  const px = (event.clientX - rect.left) / rect.width - 0.5;
+  const py = (event.clientY - rect.top) / rect.height - 0.5;
+  card.style.setProperty('--tilt-x', `${(-py * 22).toFixed(2)}deg`);
+  card.style.setProperty('--tilt-y', `${(px * 26).toFixed(2)}deg`);
+}
+
+function resetTilt(event: PointerEvent<HTMLElement>) {
+  event.currentTarget.style.removeProperty('--tilt-x');
+  event.currentTarget.style.removeProperty('--tilt-y');
+}
+
+function CaptainCard(props: CaptainCardProps) {
+  const uid = useId();
+  const captain = getCaptainDef(props.captainId);
+  const ink = CAPTAIN_INK[props.captainId];
+  const size = props.size ?? 'sm';
+  const isFull = size === 'xl';
+  const medallion = isFull ? { y: 84, r: 38 } : { y: 118, r: 50 };
+  const panel = isFull ? { y: 36, h: 96 } : { y: 42, h: 152 };
+
+  const art = (
+    <CardFrameSvg uid={uid}>
+      {/* Engraved plate border: double rule, dotted line and corner studs */}
+      <rect x="6.5" y="6.5" width="137" height="197" rx="8" fill="none" stroke={ink} strokeWidth="1.6" />
+      <rect x="10" y="10" width="130" height="190" rx="6" fill="none" stroke={ink} strokeWidth="0.7" strokeDasharray="1.4 2.2" />
+      {[
+        [10, 10],
+        [140, 10],
+        [10, 200],
+        [140, 200],
+      ].map(([cx, cy]) => (
+        <g key={`${cx}-${cy}`} transform={`translate(${cx} ${cy}) rotate(45)`}>
+          <rect x="-4.5" y="-4.5" width="9" height="9" fill="#f6ebcf" stroke={ink} strokeWidth="1.2" />
+          <rect x="-1.8" y="-1.8" width="3.6" height="3.6" fill={ink} />
+        </g>
+      ))}
+
+      <text
+        x="75"
+        y={isFull ? 29 : 34}
+        textAnchor="middle"
+        fill="#2d1e09"
+        fontFamily={CARD_SERIF}
+        fontSize={isFull ? 17 : 23}
+        fontWeight="700"
+      >
+        {isFull ? captain.name : captain.name.replace(/^(La|El) /, '')}
+      </text>
+
+      {/* Burin rays behind the medallion */}
+      <clipPath id={`${uid}-plate`}>
+        <rect x="15" y={panel.y} width="120" height={panel.h} rx="3" />
+      </clipPath>
+      <g clipPath={`url(#${uid}-plate)`}>
+        <g stroke={ink} strokeWidth="0.55" opacity="0.5">
+          {Array.from({ length: 60 }, (_, i) => {
+            const angle = (i * Math.PI) / 30;
+            return (
+              <line
+                key={i}
+                x1={75 + Math.cos(angle) * (medallion.r + 5)}
+                y1={medallion.y + Math.sin(angle) * (medallion.r + 5)}
+                x2={75 + Math.cos(angle) * 130}
+                y2={medallion.y + Math.sin(angle) * 130}
+              />
+            );
+          })}
+        </g>
+      </g>
+      <rect x="15" y={panel.y} width="120" height={panel.h} rx="3" fill="none" stroke={ink} strokeWidth="1" />
+
+      <g transform={`translate(75 ${medallion.y})`}>
+        <circle r={medallion.r + 4} fill={`url(#${uid}-gold)`} stroke="#4a3110" strokeWidth="0.8" />
+        <circle r={medallion.r} fill={ink} stroke="#2a1a08" strokeWidth="1" />
+        <circle r={medallion.r - 3} fill="none" stroke="#f3e6c4" strokeWidth="0.7" strokeDasharray="0.8 2.6" opacity="0.8" />
+        <g transform={`translate(${-medallion.r * 0.72} ${-medallion.r * 0.72})`} color="#f6e9c8">
+          <CaptainEmblem captainId={props.captainId} size={medallion.r * 1.44} />
+        </g>
+      </g>
+
+      {isFull && (
+        <>
+          <path d="M22 138 H128 L122 145.5 L128 153 H22 L28 145.5 Z" fill={ink} />
+          <text x="75" y="149" textAnchor="middle" fill="#f6e9c8" fontFamily={CARD_SERIF} fontSize="10.5" fontWeight="700">
+            {captain.title}
+          </text>
+          <text textAnchor="middle" fill="#2d1e09" fontSize="7.6" fontWeight="600">
+            {wrapWords(captain.description, 29).map((line, i) => (
+              <tspan key={line} x="75" y={164.5 + i * 9.6}>
+                {line}
+              </tspan>
+            ))}
+          </text>
+        </>
+      )}
+    </CardFrameSvg>
+  );
+
+  const shared = {
+    className: `game-card game-card-captain game-card-${size} ${
+      props.isActive ? 'is-elevated' : ''
+    } ${props.className ?? ''}`,
+    style: props.style,
+    onPointerMove: tiltCard,
+    onPointerLeave: resetTilt,
+    onPointerCancel: resetTilt,
+    'aria-label': `${captain.name}, ${captain.title}. ${captain.description}`,
+  };
+
+  return props.onClick ? (
+    <button type="button" {...shared} aria-pressed={props.isActive ?? false} onClick={props.onClick}>
+      {art}
+    </button>
+  ) : (
+    <div {...shared} role="img">
+      {art}
+    </div>
+  );
+}
+
 export function GameCard(props: GameCardProps) {
   const uid = useId();
+
+  if (props.variant === 'captain') {
+    return <CaptainCard {...props} />;
+  }
+
   const size = props.size ?? 'md';
 
   if (props.variant === 'maneuver') {

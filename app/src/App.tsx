@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CaptainEmblem } from './components/CaptainEmblem.tsx';
 import { DiceRoller } from './components/DiceRoller.tsx';
 import type { DiceRollResult } from './components/DiceRoller.tsx';
 import { GameCard } from './components/GameCard.tsx';
@@ -20,8 +21,12 @@ import {
 } from './components/hud/GameFeedback.tsx';
 import type { GameToast, PhaseInfo } from './components/hud/GameFeedback.tsx';
 import { GameIcon } from './components/hud/GameIcons.tsx';
+import { SoundToggle } from './components/hud/SoundToggle.tsx';
 import { ScoreBoard } from './components/hud/ScoreBoard.tsx';
+import { VictoryModal } from './components/hud/VictoryModal.tsx';
 import { getQuickTrades } from './components/hud/tradeSuggestions.ts';
+import { IntroSplash } from './components/menu/IntroSplash.tsx';
+import { StartScreen } from './components/menu/StartScreen.tsx';
 import { ResourceIcon } from './components/ResourceIcon.tsx';
 import { RESOURCE_META, RESOURCE_ORDER } from './components/resourceMeta.ts';
 import { IncomingTradeCard, TradeModal } from './components/TradeModal.tsx';
@@ -33,8 +38,7 @@ import {
   respondBotToTradeOffer,
   stepBot,
 } from './core/botPlayer.ts';
-import { CAPTAIN_ORDER, CAPTAINS, getCaptainDef } from './core/captains.ts';
-import type { CaptainId } from './core/captains.ts';
+import { CAPTAINS, getCaptainDef } from './core/captains.ts';
 import {
   acceptPlayerTrade,
   buildCity,
@@ -45,7 +49,6 @@ import {
   CITY_COST,
   counterPlayerTrade,
   createGameState,
-  DEFAULT_PLAYER_PRESETS,
   discardResources,
   endTurn,
   getActivePlayer,
@@ -81,6 +84,8 @@ import {
   tradeWithBank,
 } from './core/gameEngine.ts';
 import type { ResourceCost } from './core/gameEngine.ts';
+import { normalizeGameOptions } from './core/gameOptions.ts';
+import type { GameOptions } from './core/gameOptions.ts';
 import { generateBoard } from './core/hexMath.ts';
 import type {
   GameState,
@@ -94,6 +99,7 @@ import type {
 import { useMultiplayerGame } from './hooks/useMultiplayerGame.ts';
 import type { MultiplayerGameAction } from './hooks/useMultiplayerGame.ts';
 import {
+  initOceanAmbience,
   isSoundMuted,
   playBuildCitadel,
   playBuildPort,
@@ -115,8 +121,6 @@ import {
   triggerHaptic,
 } from './utils/soundEffects.ts';
 import './App.css';
-
-type PlayMode = 'pass_and_play' | 'vs_bots' | 'online';
 
 interface BuildActionDef {
   readonly id: Exclude<BuildMode, null>;
@@ -252,369 +256,6 @@ const PIECE_LABELS: Readonly<Record<Exclude<BuildMode, null>, string>> = {
   city: 'Ciudadela',
 };
 
-function nextCaptain(current: CaptainId): CaptainId {
-  const idx = CAPTAIN_ORDER.indexOf(current);
-  return CAPTAIN_ORDER[(idx + 1) % CAPTAIN_ORDER.length];
-}
-
-function StartScreen({
-  mp,
-  onStartLocal,
-}: {
-  readonly mp: ReturnType<typeof useMultiplayerGame>;
-  readonly onStartLocal: (players: readonly PlayerConfig[]) => void;
-}) {
-  const [playMode, setPlayMode] = useState<PlayMode>('vs_bots');
-  const [playerCount, setPlayerCount] = useState<3 | 4>(4);
-  const [playerConfigs, setPlayerConfigs] = useState<PlayerConfig[]>(() =>
-    DEFAULT_PLAYER_PRESETS.map((p, idx) => ({
-      ...p,
-      captainId: CAPTAIN_ORDER[idx % CAPTAIN_ORDER.length],
-    })),
-  );
-
-  // Online fields
-  const [onlineName, setOnlineName] = useState('Elena');
-  const [onlineCaptain, setOnlineCaptain] = useState<CaptainId>('cartographer');
-  const [joinCode, setJoinCode] = useState('');
-
-  const activeConfigs = playerConfigs.slice(0, playerCount);
-
-  const handleNameChange = (index: number, name: string) => {
-    setPlayerConfigs((prev) =>
-      prev.map((cfg, idx) => (idx === index ? { ...cfg, name } : cfg)),
-    );
-  };
-
-  const handleCycleCaptain = (index: number) => {
-    setPlayerConfigs((prev) =>
-      prev.map((cfg, idx) =>
-        idx === index
-          ? {
-              ...cfg,
-              captainId: nextCaptain(
-                cfg.captainId ?? CAPTAIN_ORDER[idx % CAPTAIN_ORDER.length],
-              ),
-            }
-          : cfg,
-      ),
-    );
-  };
-
-  const handleSubmitLocal = (event: React.FormEvent) => {
-    event.preventDefault();
-    onStartLocal(
-      activeConfigs.map((cfg, idx) => ({
-        ...cfg,
-        name:
-          playMode === 'vs_bots' && idx > 0
-            ? `${cfg.name.trim() || `Bot ${idx}`} (IA)`
-            : cfg.name.trim() || `Navegante ${idx + 1}`,
-        isBot: playMode === 'vs_bots' && idx > 0,
-        captainId: cfg.captainId ?? CAPTAIN_ORDER[idx % CAPTAIN_ORDER.length],
-      })),
-    );
-  };
-
-  // Online Lobby View
-  if (mp.room && !mp.room.started) {
-    const isHost = mp.room.hostPlayerId === mp.playerId;
-    const canStart = mp.room.players.length >= 3 && mp.room.players.length <= 4;
-    const myLobbyPlayer = mp.room.players.find((p) => p.id === mp.playerId);
-
-    return (
-      <div className="start-shell">
-        <div className="start-card">
-          <div className="start-badge">
-            Sala Online · {mp.connected ? 'Conectado' : 'Reconectando'}
-          </div>
-          <h1 className="start-title">Código: {mp.room.code}</h1>
-          <p className="start-subtitle">
-            Comparte el código ({mp.room.players.length}/{mp.room.maxPlayers} navegantes) y
-            elige tu Capitán antes de zarpar.
-          </p>
-
-          <div className="start-players-list">
-            {mp.room.players.map((p) => {
-              const cap = getCaptainDef(p.captainId);
-              return (
-                <div key={p.id} className="start-player-row">
-                  <span
-                    className="start-player-dot"
-                    style={{ backgroundColor: p.color }}
-                    aria-hidden="true"
-                  />
-                  <strong className="lobby-player-name">{p.name}</strong>
-                  <span
-                    className="captain-pill-badge"
-                    style={{ borderColor: cap.accentColor, color: cap.accentColor }}
-                  >
-                    {cap.name}
-                  </span>
-                  <span className="lobby-tags">
-                    {p.isHost ? 'Host' : ''}
-                    {p.id === mp.playerId ? ' (Tú)' : ''}
-                    {!p.connected ? ' · Offline' : ''}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-
-          {myLobbyPlayer && (
-            <div className="captain-selector-box">
-              <span className="trade-label">Elige tu Capitán:</span>
-              <div className="captain-grid">
-                {CAPTAIN_ORDER.map((cId) => {
-                  const cap = CAPTAINS[cId];
-                  const selected = myLobbyPlayer.captainId === cId;
-                  return (
-                    <button
-                      key={cId}
-                      type="button"
-                      className={`captain-option-btn ${selected ? 'is-selected' : ''}`}
-                      style={
-                        selected ? { borderColor: cap.accentColor } : undefined
-                      }
-                      onClick={() => void mp.selectCaptain(cId)}
-                    >
-                      <strong style={{ color: cap.accentColor }}>{cap.name}</strong>
-                      <small>{cap.shortBadge}</small>
-                    </button>
-                  );
-                })}
-              </div>
-              <p className="captain-preview-desc">
-                {getCaptainDef(myLobbyPlayer.captainId).description}
-              </p>
-            </div>
-          )}
-
-          {mp.error && <div className="error-banner">{mp.error}</div>}
-
-          <div className="victory-actions">
-            {isHost ? (
-              <button
-                type="button"
-                className="primary-cta-btn cta-roll"
-                disabled={!canStart}
-                onClick={() => void mp.startGame()}
-              >
-                {canStart ? 'Iniciar partida' : 'Esperando (mín. 3)'}
-              </button>
-            ) : (
-              <button type="button" className="primary-cta-btn cta-waiting" disabled>
-                Esperando al anfitrión...
-              </button>
-            )}
-            <button
-              type="button"
-              className="top-btn victory-secondary-btn"
-              onClick={mp.leaveRoom}
-            >
-              Salir
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  const previewCaptain = getCaptainDef(
-    activeConfigs[0]?.captainId ?? CAPTAIN_ORDER[0],
-  );
-
-  return (
-    <div className="start-shell">
-      <div className="start-card">
-        <div className="start-badge">Archipiélago Volcánico</div>
-        <h1 className="start-title">Islas de Obsidiana</h1>
-
-        <div className="mode-tabs" role="tablist" aria-label="Modo de juego">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={playMode === 'vs_bots'}
-            className={`mode-tab ${playMode === 'vs_bots' ? 'is-active' : ''}`}
-            onClick={() => setPlayMode('vs_bots')}
-          >
-            Vs Bots (IA)
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={playMode === 'pass_and_play'}
-            className={`mode-tab ${playMode === 'pass_and_play' ? 'is-active' : ''}`}
-            onClick={() => setPlayMode('pass_and_play')}
-          >
-            Pasa y Juega
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={playMode === 'online'}
-            className={`mode-tab ${playMode === 'online' ? 'is-active' : ''}`}
-            onClick={() => setPlayMode('online')}
-          >
-            Online
-          </button>
-        </div>
-
-        <div className="count-selector" role="group" aria-label="Número de jugadores">
-          <button
-            type="button"
-            className={`count-btn ${playerCount === 3 ? 'is-active' : ''}`}
-            onClick={() => setPlayerCount(3)}
-          >
-            3 Navegantes
-          </button>
-          <button
-            type="button"
-            className={`count-btn ${playerCount === 4 ? 'is-active' : ''}`}
-            onClick={() => setPlayerCount(4)}
-          >
-            4 Navegantes
-          </button>
-        </div>
-
-        {playMode === 'online' ? (
-          <div className="online-panel">
-            {mp.savedSession && (
-              <button
-                type="button"
-                className="reconnect-banner"
-                onClick={() => void mp.resumeSavedSession()}
-              >
-                Reconectar a sala <strong>{mp.savedSession.roomCode}</strong> como{' '}
-                {mp.savedSession.playerName}
-              </button>
-            )}
-
-            <label className="start-player-row">
-              <span className="start-player-index">Tú</span>
-              <input
-                type="text"
-                maxLength={16}
-                value={onlineName}
-                onChange={(e) => setOnlineName(e.target.value)}
-                placeholder="Tu nombre"
-                className="start-player-input"
-              />
-            </label>
-
-            <div className="captain-selector-box">
-              <span className="trade-label">Tu Capitán inicial:</span>
-              <div className="captain-grid">
-                {CAPTAIN_ORDER.map((cId) => {
-                  const cap = CAPTAINS[cId];
-                  const selected = onlineCaptain === cId;
-                  return (
-                    <button
-                      key={cId}
-                      type="button"
-                      className={`captain-option-btn ${selected ? 'is-selected' : ''}`}
-                      style={
-                        selected ? { borderColor: cap.accentColor } : undefined
-                      }
-                      onClick={() => setOnlineCaptain(cId)}
-                    >
-                      <strong style={{ color: cap.accentColor }}>{cap.name}</strong>
-                      <small>{cap.shortBadge}</small>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {mp.error && <div className="error-banner">{mp.error}</div>}
-
-            <button
-              type="button"
-              className="primary-cta-btn cta-roll"
-              disabled={mp.connecting}
-              onClick={() =>
-                void mp.createRoom(onlineName, playerCount, onlineCaptain)
-              }
-            >
-              {mp.connecting ? 'Conectando...' : `Crear sala (${playerCount} jug.)`}
-            </button>
-
-            <div className="join-row">
-              <input
-                type="text"
-                maxLength={4}
-                value={joinCode}
-                onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-                placeholder="ABCD"
-                className="code-input"
-                aria-label="Código de sala de 4 letras"
-              />
-              <button
-                type="button"
-                className="top-btn join-btn"
-                disabled={mp.connecting || joinCode.trim().length !== 4}
-                onClick={() => void mp.joinRoom(joinCode, onlineName)}
-              >
-                Unirse
-              </button>
-            </div>
-          </div>
-        ) : (
-          <form className="local-start-form" onSubmit={handleSubmitLocal}>
-            <div className="start-players-list">
-              {activeConfigs.map((cfg, idx) => {
-                const capId =
-                  cfg.captainId ?? CAPTAIN_ORDER[idx % CAPTAIN_ORDER.length];
-                const cap = getCaptainDef(capId);
-                return (
-                  <div key={cfg.id ?? idx} className="start-player-row">
-                    <span
-                      className="start-player-dot"
-                      style={{ backgroundColor: cfg.color }}
-                      aria-hidden="true"
-                    />
-                    <span className="start-player-index">
-                      {playMode === 'vs_bots' && idx > 0 ? 'IA' : `J${idx + 1}`}
-                    </span>
-                    <input
-                      type="text"
-                      maxLength={16}
-                      value={cfg.name}
-                      onChange={(e) => handleNameChange(idx, e.target.value)}
-                      placeholder={`Navegante ${idx + 1}`}
-                      className="start-player-input"
-                    />
-                    <button
-                      type="button"
-                      className="captain-cycle-btn"
-                      style={{ borderColor: cap.accentColor, color: cap.accentColor }}
-                      onClick={() => handleCycleCaptain(idx)}
-                      title={`${cap.name}: ${cap.description}`}
-                    >
-                      {cap.name}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="captain-preview-box">
-              <strong style={{ color: previewCaptain.accentColor }}>
-                {previewCaptain.name}:
-              </strong>{' '}
-              <span>{previewCaptain.description}</span>
-            </div>
-
-            <button type="submit" className="primary-cta-btn cta-roll start-submit-btn">
-              Empezar travesía
-            </button>
-          </form>
-        )}
-      </div>
-    </div>
-  );
-}
-
 function CardAndManeuverModal({
   state,
   viewerPlayer,
@@ -669,7 +310,7 @@ function CardAndManeuverModal({
             onClick={onClose}
             aria-label="Cerrar cartas"
           >
-            ✕
+            <GameIcon name="close" size={16} />
           </button>
         </div>
 
@@ -970,113 +611,10 @@ function RobberStealModal({
   );
 }
 
-function VictoryModal({
-  state,
-  isOnline,
-  onPlayAgainSamePlayers,
-  onChangePlayers,
-}: {
-  readonly state: GameState;
-  readonly isOnline: boolean;
-  readonly onPlayAgainSamePlayers: () => void;
-  readonly onChangePlayers: () => void;
-}) {
-  const winner =
-    state.players.find((p) => p.id === state.winnerId) ?? getActivePlayer(state);
-
-  return (
-    <div className="modal-backdrop">
-      <div
-        className="modal-card victory-card"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Fin de la partida"
-      >
-        <div className="victory-banner">
-          <span
-            className="victory-dot"
-            style={{ backgroundColor: winner.color }}
-            aria-hidden="true"
-          />
-          <div>
-            <span className="victory-eyebrow">¡Señor del Archipiélago!</span>
-            <h2>{winner.name} gana la partida</h2>
-          </div>
-          <div className="vp-pill">
-            <span className="vp-value">{winner.victoryPoints}</span>
-            <span className="vp-sep">/</span>
-            <span className="vp-target">{state.victoryTarget} PV</span>
-          </div>
-        </div>
-
-        <div className="victory-meta">
-          <span>{state.turnNumber} rondas</span>
-          <span>·</span>
-          <span>{state.totalRolls} tiradas</span>
-          {state.longestRoadOwnerId && (
-            <>
-              <span>·</span>
-              <span>Ruta máx: {state.longestRoadLength}</span>
-            </>
-          )}
-        </div>
-
-        <div className="victory-stats-table">
-          <div className="stats-header">
-            <span>Navegante</span>
-            <span>PV</span>
-            <span>Pto/Ciu</span>
-            <span>Rut</span>
-            <span>Cartas</span>
-          </div>
-          {state.players.map((p) => (
-            <div
-              key={p.id}
-              className={`stats-row ${p.id === winner.id ? 'is-winner' : ''}`}
-            >
-              <span className="stats-player">
-                <span
-                  className="log-dot"
-                  style={{ backgroundColor: p.color }}
-                  aria-hidden="true"
-                />
-                {p.name}
-              </span>
-              <strong>{p.victoryPoints}</strong>
-              <span>
-                {p.stats.settlementsBuilt}/{p.stats.citiesBuilt}
-              </span>
-              <span>{p.stats.roadsBuilt}</span>
-              <span>{p.stats.resourcesCollected}</span>
-            </div>
-          ))}
-        </div>
-
-        <div className="victory-actions">
-          {!isOnline && (
-            <button
-              type="button"
-              className="primary-cta-btn cta-roll"
-              onClick={onPlayAgainSamePlayers}
-            >
-              Nueva partida
-            </button>
-          )}
-          <button
-            type="button"
-            className="top-btn victory-secondary-btn"
-            onClick={onChangePlayers}
-          >
-            {isOnline ? 'Volver al inicio' : 'Cambiar jugadores'}
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 export function App() {
   const mp = useMultiplayerGame();
+  const [isIntroDone, setIsIntroDone] = useState(false);
+  const finishIntro = useCallback(() => setIsIntroDone(true), []);
   const [localGameState, setLocalGameState] = useState<GameState | null>(null);
   const [isRollingDice, setIsRollingDice] = useState(false);
   const [highlightedHexIds, setHighlightedHexIds] = useState<readonly string[]>([]);
@@ -1100,6 +638,13 @@ export function App() {
   const lastSeenRollIdRef = useRef<number>(0);
   const lastSeenTradeIdRef = useRef<string | null>(null);
   const victoryPlayedRef = useRef<boolean>(false);
+
+  useEffect(() => initOceanAmbience(), []);
+
+  const toggleMute = () => {
+    setIsMuted(toggleSoundMuted());
+    playUiTap();
+  };
 
   const isOnline = mp.gameState !== null;
   const gameState = isOnline ? mp.gameState : localGameState;
@@ -1355,7 +900,7 @@ export function App() {
     };
   }, [isOnline, localGameState]);
 
-  const startLocalGame = (configs: readonly PlayerConfig[]) => {
+  const startLocalGame = (configs: readonly PlayerConfig[], options: GameOptions) => {
     clearTimers();
     lastSeenRollIdRef.current = 0;
     lastSeenTradeIdRef.current = null;
@@ -1368,7 +913,13 @@ export function App() {
     setIsLogOpen(false);
     setIsCardsOpen(false);
     setIsCaptainInfoOpen(false);
-    setLocalGameState(createGameState(generateBoard(), configs));
+    setLocalGameState(
+      createGameState(
+        generateBoard(Math.random, options.mapMode),
+        configs,
+        options.victoryTarget,
+      ),
+    );
   };
 
   const handleRegenerateMap = () => {
@@ -1380,9 +931,16 @@ export function App() {
       name: p.name,
       color: p.color,
       isBot: p.isBot,
+      botLevel: p.botLevel,
       captainId: p.captainId,
     }));
-    startLocalGame(configs);
+    startLocalGame(
+      configs,
+      normalizeGameOptions({
+        victoryTarget: localGameState.victoryTarget,
+        mapMode: localGameState.board.mapMode,
+      }),
+    );
   };
 
   const applyLocalAction = (
@@ -1624,7 +1182,17 @@ export function App() {
   }, [buildMode, gameState, isMyTurn]);
 
   if (!gameState || !activePlayer) {
-    return <StartScreen mp={mp} onStartLocal={startLocalGame} />;
+    return (
+      <>
+        <StartScreen
+          mp={mp}
+          isMuted={isMuted}
+          onToggleMute={toggleMute}
+          onStartLocal={startLocalGame}
+        />
+        {!isIntroDone && <IntroSplash onDone={finishIntro} />}
+      </>
+    );
   }
 
   const hudPlayer = viewer ?? activePlayer;
@@ -1844,7 +1412,7 @@ export function App() {
     if (buildMode) {
       return {
         step: 'Construcción',
-        title: `${PIECE_LABELS[buildMode]}: elige ubicación`,
+        title: `Coloca tu ${PIECE_LABELS[buildMode].split(' ')[0].toLowerCase()}`,
         hint: coarse ? 'Toca un punto iluminado y confirma' : 'Haz clic en un punto iluminado',
         icon: buildMode === 'road' ? 'road' : buildMode === 'city' ? 'citadel' : 'port',
         tone: 'mine',
@@ -1861,8 +1429,8 @@ export function App() {
     }
     return {
       step: phaseLabel,
-      title: 'Tu turno: construye o comercia',
-      hint: 'Toca un vértice o arista libre para construir',
+      title: 'Construye o comercia',
+      hint: 'Toca un vértice o arista',
       icon: 'anchor',
       tone: 'mine',
     };
@@ -1943,10 +1511,16 @@ export function App() {
           <button
             type="button"
             className="captain-hud-pill"
-            style={{ borderColor: hudCaptain.accentColor }}
-            onClick={() => setIsCaptainInfoOpen((prev) => !prev)}
+            style={{ borderColor: hudCaptain.accentColor, color: hudCaptain.accentColor }}
+            aria-haspopup="dialog"
+            aria-label={`Tu Capitán: ${hudCaptain.name}`}
+            onClick={() => {
+              playCardFlip();
+              setIsCaptainInfoOpen(true);
+            }}
             title={`${hudCaptain.name}: ${hudCaptain.description}`}
           >
+            <CaptainEmblem captainId={hudPlayer.captainId} size={18} />
             <strong style={{ color: hudCaptain.accentColor }}>
               {hudCaptain.name.replace(/^(La|El) /, '')}
             </strong>
@@ -1976,48 +1550,7 @@ export function App() {
         </div>
 
         <div className="top-actions">
-          <button
-            type="button"
-            className={`top-btn ${isMuted ? '' : 'is-active'}`}
-            onClick={() => setIsMuted(toggleSoundMuted())}
-            aria-pressed={isMuted}
-            aria-label={isMuted ? 'Activar sonido' : 'Silenciar sonido'}
-            title={isMuted ? 'Activar sonido' : 'Silenciar sonido'}
-          >
-            {isMuted ? (
-              <svg
-                width="16"
-                height="16"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.1"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-                <line x1="23" y1="9" x2="17" y2="15" />
-                <line x1="17" y1="9" x2="23" y2="15" />
-              </svg>
-            ) : (
-              <svg
-                width="16"
-                height="16"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.1"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-                <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
-                <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
-              </svg>
-            )}
-          </button>
+          <SoundToggle isMuted={isMuted} onToggle={toggleMute} />
 
           <button
             type="button"
@@ -2204,12 +1737,12 @@ export function App() {
               onClick={() => setPendingPlacement(null)}
               aria-label="Cancelar colocación"
             >
-              ✕
+              <GameIcon name="close" size={16} />
             </button>
           </div>
         )}
 
-        {!isLogOpen && (
+        {!isLogOpen && !pendingPlacement && (
           <LogTicker
             logs={gameState.logs}
             onOpen={() => {
@@ -2217,31 +1750,6 @@ export function App() {
               setIsLogOpen(true);
             }}
           />
-        )}
-
-        {/* Captain Passive Popover Card */}
-        {isCaptainInfoOpen && (
-          <div
-            className="captain-popover"
-            style={{ borderColor: hudCaptain.accentColor }}
-            onClick={() => setIsCaptainInfoOpen(false)}
-          >
-            <div className="captain-popover-head">
-              <strong style={{ color: hudCaptain.accentColor }}>
-                {hudCaptain.name} · {hudCaptain.title}
-              </strong>
-              <span>{hudPlayer.name}</span>
-            </div>
-            <p>{hudCaptain.description}</p>
-            {(hudPlayer.captainId === 'cartographer' &&
-              hudPlayer.captainRoadDiscountUsed) ||
-            (hudPlayer.captainId === 'forger' &&
-              hudPlayer.captainCityDiscountUsed) ? (
-              <small className="captain-used-tag">Habilidad ya utilizada en esta partida</small>
-            ) : (
-              <small className="captain-ready-tag">Habilidad pasiva disponible</small>
-            )}
-          </div>
         )}
 
         {/* Incoming Player-to-Player Trade Floating Card */}
@@ -2280,7 +1788,7 @@ export function App() {
                 onClick={() => setIsLogOpen(false)}
                 aria-label="Cerrar historial"
               >
-                ✕
+                <GameIcon name="close" size={16} />
               </button>
             </div>
             <ul className="turn-log-list">
@@ -2485,6 +1993,38 @@ export function App() {
       </footer>
 
       {/* Modals */}
+      {isCaptainInfoOpen && (
+        <div className="modal-backdrop" onClick={() => setIsCaptainInfoOpen(false)}>
+          <div
+            className="captain-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Capitán de ${hudPlayer.name}`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="captain-sheet-sway">
+              <div>
+                <GameCard variant="captain" captainId={hudPlayer.captainId} size="xl" />
+              </div>
+            </div>
+            <p className="captain-sheet-status">
+              {(hudPlayer.captainId === 'cartographer' && hudPlayer.captainRoadDiscountUsed) ||
+              (hudPlayer.captainId === 'forger' && hudPlayer.captainCityDiscountUsed)
+                ? 'Habilidad ya utilizada en esta partida'
+                : 'Habilidad disponible'}
+            </p>
+            <button
+              type="button"
+              className="top-btn captain-sheet-close"
+              autoFocus
+              onClick={() => setIsCaptainInfoOpen(false)}
+            >
+              Cerrar
+            </button>
+          </div>
+        </div>
+      )}
+
       {isCardsOpen && (
         <CardAndManeuverModal
           state={gameState}

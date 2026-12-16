@@ -3,6 +3,7 @@ import type {
   Edge,
   GameBoard,
   HexTile,
+  MapMode,
   Point2D,
   Port,
   ResourceType,
@@ -364,6 +365,7 @@ function assignTokensWithBacktracking(
 function assignNumberTokens(
   resourceHexes: readonly { readonly id: string; readonly coord: CubeCoord }[],
   rng: () => number,
+  mapMode: MapMode,
 ): Map<string, number> {
   const maxRandomAttempts = 500;
 
@@ -373,7 +375,7 @@ function assignNumberTokens(
     for (let i = 0; i < resourceHexes.length; i++) {
       candidate.set(resourceHexes[i].id, shuffledTokens[i]);
     }
-    if (!hasAdjacentRedNumbers(resourceHexes, candidate)) {
+    if (mapMode === 'random' || !hasAdjacentRedNumbers(resourceHexes, candidate)) {
       return candidate;
     }
   }
@@ -434,9 +436,13 @@ export function generatePorts(
 
 /**
  * Generates a randomized radius-2 Catan board (19 hexes, 54 vertices, 72 edges, 9 ports)
- * with the robber on the desert and no adjacent red numbers (6 or 8).
+ * with the robber on the desert. In 'balanced' mode (default) no red numbers (6 or 8)
+ * are adjacent; 'random' mode lets the tokens fall anywhere.
  */
-export function generateBoard(rng: () => number = Math.random): GameBoard {
+export function generateBoard(
+  rng: () => number = Math.random,
+  mapMode: MapMode = 'balanced',
+): GameBoard {
   const coords = generateHexCoords(BOARD_RADIUS);
   const topology = buildBoardTopology(coords);
   const terrains = shuffle(TERRAIN_POOL, rng);
@@ -448,7 +454,7 @@ export function generateBoard(rng: () => number = Math.random): GameBoard {
   }));
 
   const resourceHexes = hexDescriptors.filter((hex) => hex.terrain !== 'desert');
-  const tokensByHexId = assignNumberTokens(resourceHexes, rng);
+  const tokensByHexId = assignNumberTokens(resourceHexes, rng, mapMode);
 
   let robberHexId = '';
   const hexes: HexTile[] = hexDescriptors.map((hex) => {
@@ -494,5 +500,6 @@ export function generateBoard(rng: () => number = Math.random): GameBoard {
     verticesById,
     edgesById,
     robberHexId,
+    mapMode,
   };
 }
