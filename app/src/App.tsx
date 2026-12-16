@@ -76,6 +76,7 @@ import {
   getPlayerTradeRatios,
   getTotalResourceCards,
   getTradeableBankResources,
+  isBuildPhase,
   MANEUVER_COST,
   moveRobber,
   placeSetupRoad,
@@ -93,10 +94,10 @@ import {
   tradeWithBank,
 } from './core/gameEngine.ts';
 import type { ResourceCost } from './core/gameEngine.ts';
-import { normalizeGameOptions } from './core/gameOptions.ts';
+import { getBoardSize, normalizeGameOptions } from './core/gameOptions.ts';
 import type { GameOptions } from './core/gameOptions.ts';
 import { TERRAIN_LABELS } from './core/gameEngine.ts';
-import { generateBoard, getHexYield } from './core/hexMath.ts';
+import { generateBoard, getBoardSizeOf, getHexYield } from './core/hexMath.ts';
 import type {
   GameState,
   ManeuverCard,
@@ -310,7 +311,7 @@ function CardAndManeuverModal({
 
   const canBuy =
     isMyTurn &&
-    state.phase === 'MAIN_ACTION' &&
+    isBuildPhase(state.phase) &&
     state.maneuverDeck.length > 0 &&
     canAfford(viewerPlayer.resources, MANEUVER_COST);
 
@@ -947,10 +948,12 @@ export function App() {
   const activeTurnKey = gameState ? `${gameState.turnSequence}:${getActivePlayer(gameState).id}` : '';
   const viewerIsActive = Boolean(gameState && viewerId && getActivePlayer(gameState).id === viewerId);
   useEffect(() => {
-    if (viewerIsActive && gameState?.phase === 'ROLL_DICE') {
+    if (viewerIsActive && (gameState?.phase === 'ROLL_DICE' || gameState?.phase === 'SPECIAL_BUILD')) {
       playTurnStart();
     }
     setPendingPlacement(null);
+    // A turn cut short by the clock must not leave a tool armed for the special build
+    setBuildMode(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTurnKey]);
 
@@ -1084,7 +1087,11 @@ export function App() {
 
   const startLocalGame = (configs: readonly PlayerConfig[], options: GameOptions) =>
     enterLocalGame(
-      createGameState(generateBoard(Math.random, options.mapMode), configs, options.victoryTarget),
+      createGameState(
+        generateBoard(Math.random, options.mapMode, getBoardSize(configs.length, options)),
+        configs,
+        options.victoryTarget,
+      ),
       null,
     );
 
@@ -1118,6 +1125,7 @@ export function App() {
       normalizeGameOptions({
         victoryTarget: localGameState.victoryTarget,
         mapMode: localGameState.board.mapMode,
+        grandFleet: getBoardSizeOf(localGameState.board) === 'large',
       }),
     );
   };
@@ -1260,7 +1268,7 @@ export function App() {
   };
 
   const handleEndTurn = () => {
-    if (!gameState || gameState.phase !== 'MAIN_ACTION') {
+    if (!gameState || !isBuildPhase(gameState.phase)) {
       return;
     }
     setBuildMode(null);
@@ -1347,7 +1355,7 @@ export function App() {
       if (gameState.pendingStealVictimIds.length === 0) {
         legalHexes = getLegalRobberHexIds(gameState);
       }
-    } else if (gameState.phase === 'MAIN_ACTION') {
+    } else if (isBuildPhase(gameState.phase)) {
       if (gameState.freeRoadsRemaining > 0) {
         mode = 'road';
         legalEdges = getLegalRoadEdges(gameState);
@@ -1473,7 +1481,7 @@ export function App() {
     }
     if (!selection) {
       setPendingPlacement(null);
-      if (gameState.phase === 'MAIN_ACTION' && gameState.freeRoadsRemaining === 0) {
+      if (isBuildPhase(gameState.phase) && gameState.freeRoadsRemaining === 0) {
         setBuildMode(null);
       }
       return;
@@ -1513,7 +1521,7 @@ export function App() {
       return;
     }
 
-    if (gameState.phase !== 'MAIN_ACTION') {
+    if (!isBuildPhase(gameState.phase)) {
       return;
     }
 
@@ -1560,6 +1568,7 @@ export function App() {
         ? 'Inicio 2/2'
         : `Turno ${gameState.turnNumber}`;
 
+  const isSpecialBuild = gameState.phase === 'SPECIAL_BUILD';
   const pendingDiscards = getPendingDiscards(gameState);
   const discardNames = gameState.players
     .filter((p) => pendingDiscards[p.id] !== undefined)
@@ -1591,8 +1600,8 @@ export function App() {
     }
     if (!isMyTurn) {
       return {
-        step: phaseLabel,
-        title: `Turno de ${activePlayer.name.replace(' (IA)', '')}`,
+        step: isSpecialBuild ? 'Construcción Especial' : phaseLabel,
+        title: `${isSpecialBuild ? 'Construye' : 'Turno de'} ${activePlayer.name.replace(' (IA)', '')}`,
         hint: activePlayer.isBot ? 'La IA está pensando…' : undefined,
         icon: 'hourglass',
         tone: 'waiting',
@@ -1628,6 +1637,15 @@ export function App() {
         title: `Coloca tu ${PIECE_LABELS[buildMode].split(' ')[0].toLowerCase()}`,
         hint: coarse ? 'Toca un punto iluminado y confirma' : 'Haz clic en un punto iluminado',
         icon: buildMode === 'road' ? 'road' : buildMode === 'city' ? 'citadel' : 'port',
+        tone: 'mine',
+      };
+    }
+    if (isSpecialBuild) {
+      return {
+        step: 'Construcción Especial',
+        title: 'Construye o pasa',
+        hint: 'También puedes comprar cartas',
+        icon: 'anchor',
         tone: 'mine',
       };
     }
@@ -1688,7 +1706,7 @@ export function App() {
   };
 
   const isBuildDisabled = (id: Exclude<BuildMode, null>) => {
-    if (!isMyTurn || gameState.phase !== 'MAIN_ACTION' || gameState.freeRoadsRemaining > 0) {
+    if (!isMyTurn || !isBuildPhase(gameState.phase) || gameState.freeRoadsRemaining > 0) {
       return true;
     }
     if (id === 'road') return legalRoadEdgesCount === 0;
@@ -1900,7 +1918,7 @@ export function App() {
           <div className="overlay-pills-col">
             <PhaseBar info={phaseInfo}>
               {isMyTurn &&
-                gameState.phase === 'MAIN_ACTION' &&
+                isBuildPhase(gameState.phase) &&
                 buildMode === 'road' &&
                 cartographerOptions.length === 2 &&
                 gameState.freeRoadsRemaining === 0 && (
@@ -1922,7 +1940,7 @@ export function App() {
                   </span>
                 )}
               {isMyTurn &&
-                gameState.phase === 'MAIN_ACTION' &&
+                isBuildPhase(gameState.phase) &&
                 buildMode &&
                 gameState.freeRoadsRemaining === 0 && (
                   <button
@@ -2178,7 +2196,7 @@ export function App() {
               >
                 {activePlayer.isBot
                   ? `${activePlayer.name} pensando...`
-                  : `Turno de ${activePlayer.name}`}
+                  : `${isSpecialBuild ? 'Construye' : 'Turno de'} ${activePlayer.name}`}
               </button>
             ) : gameState.phase === 'ROLL_DICE' || isRollingDice ? (
               <button
@@ -2189,13 +2207,14 @@ export function App() {
               >
                 {isRollingDice ? 'Lanzando...' : 'Tirar dados'}
               </button>
-            ) : gameState.phase === 'MAIN_ACTION' ? (
+            ) : isBuildPhase(gameState.phase) ? (
               <button
+                key={gameState.phase}
                 type="button"
                 className="primary-cta-btn cta-end-turn"
                 onClick={handleEndTurn}
               >
-                Terminar turno
+                {isSpecialBuild ? 'Pasar' : 'Terminar turno'}
               </button>
             ) : (
               <button

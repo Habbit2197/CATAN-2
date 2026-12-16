@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { getNextPendingBotDiscarder, respondBotDiscard, stepBot } from '../../core/botPlayer.ts';
-import { createGameState, DEFAULT_PLAYER_PRESETS } from '../../core/gameEngine.ts';
-import { MAP_MODES } from '../../core/gameOptions.ts';
+import { createGameState, SEAT_PRESETS } from '../../core/gameEngine.ts';
+import { getBoardSize, MAP_MODES } from '../../core/gameOptions.ts';
 import { generateBoard } from '../../core/hexMath.ts';
 import { getLogCategory } from './logCategory.ts';
 
@@ -20,16 +20,17 @@ describe('voyage log', () => {
   it('leaves nothing but turn changes unclassified in real matches', () => {
     const unknown = new Set<string>();
     for (let match = 0; match < 12; match++) {
+      const seats = match % 2 === 0 ? 4 : 6;
       let state = createGameState(
-        generateBoard(Math.random, MAP_MODES[match % MAP_MODES.length]),
-        DEFAULT_PLAYER_PRESETS.map((p) => ({ ...p, isBot: true })),
+        generateBoard(Math.random, MAP_MODES[(match >> 1) % MAP_MODES.length], getBoardSize(seats)),
+        SEAT_PRESETS.slice(0, seats).map((p) => ({ ...p, isBot: true })),
         10,
       );
       for (let i = 0; i < 4000 && state.phase !== 'GAME_OVER'; i++) {
         const bot = getNextPendingBotDiscarder(state);
         state = bot ? respondBotDiscard(state, bot.id) : stepBot(state);
         for (const { message } of state.logs.slice(0, 4)) {
-          if (getLogCategory(message) === null && !/^(Terminó su turno|Comienza la)/.test(message)) {
+          if (getLogCategory(message) === null && !/^(Terminó su turno|Dejó las herramientas|Comienza la)/.test(message)) {
             unknown.add(message);
           }
         }

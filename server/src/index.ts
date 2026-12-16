@@ -3,7 +3,7 @@ import cors from 'cors';
 import express from 'express';
 import { Server } from 'socket.io';
 import type { CaptainId } from '../../app/src/core/captains.ts';
-import type { GameOptions } from '../../app/src/core/gameOptions.ts';
+import type { GameOptions, SeatCount } from '../../app/src/core/gameOptions.ts';
 import type { BotLevel } from '../../app/src/core/types.ts';
 import type {
   ClientGameAction,
@@ -75,7 +75,7 @@ io.on('connection', (socket) => {
     (
       payload: {
         readonly playerName: string;
-        readonly maxPlayers?: 3 | 4;
+        readonly maxPlayers?: SeatCount;
         readonly captainId?: CaptainId;
         readonly options?: Partial<GameOptions>;
       },

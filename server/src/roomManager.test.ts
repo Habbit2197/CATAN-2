@@ -622,3 +622,135 @@ describe('online trading', () => {
     }
   });
 });
+
+describe('Gran Flota rooms', () => {
+  const CARD = { sheep: 1, wheat: 1, ore: 1 };
+
+  /** Six people on board, with the opening placements done by the overdue clock. */
+  function startSixPeople(seed: number) {
+    const timed = createTimedManager(seed);
+    const { manager, runNext } = timed;
+    const { code } = manager.createRoom('sock-1', 'Elena', 6, undefined, { turnLimitSeconds: 60 }).room;
+    for (let seat = 2; seat <= 6; seat++) {
+      manager.joinRoom(`sock-${seat}`, code, `Navegante ${seat}`);
+      manager.setReady(code, `p${seat}`, true);
+    }
+    let state = manager.startGame(code, 'p1').stateBySocketId.get('sock-1')!;
+    return {
+      ...timed,
+      code,
+      /** Lets the clock run until `isReached`, as seen by the host. */
+      runUntil: (isReached: (state: GameState) => boolean) => {
+        for (let i = 0; i < 600 && !isReached(state); i++) {
+          state = runNext(code)!.stateBySocketId.get('sock-1')!;
+        }
+        expect(isReached(state)).toBe(true);
+        return state;
+      },
+    };
+  }
+
+  it('seats six people or bots, each with a colour, and refuses the seventh', () => {
+    const { manager } = createTimedManager(51);
+    const { room } = manager.createRoom('sock-1', 'Elena', 6);
+    expect(room.maxPlayers).toBe(6);
+    expect(room.options.grandFleet).toBe(true);
+    // The big map cannot be switched off in a room for six
+    expect(manager.updateRoomOptions(room.code, 'p1', { grandFleet: false }).options.grandFleet).toBe(true);
+
+    for (let seat = 2; seat <= 4; seat++) manager.joinRoom(`sock-${seat}`, room.code, '');
+    manager.addBot(room.code, 'p1', 'navigator');
+    const full = manager.addBot(room.code, 'p1', 'strategist');
+    expect(full.players.map((p) => p.id)).toEqual(['p1', 'p2', 'p3', 'p4', 'p5', 'p6']);
+    expect(new Set(full.players.map((p) => p.color)).size).toBe(6);
+    expect(() => manager.joinRoom('sock-7', room.code, 'Siete')).toThrow('completa');
+    expect(() => manager.addBot(room.code, 'p1', 'navigator')).toThrow('completa');
+
+    for (let seat = 2; seat <= 4; seat++) manager.setReady(room.code, `p${seat}`, true);
+    const state = manager.startGame(room.code, 'p1').stateBySocketId.get('sock-1')!;
+    expect(state.players).toHaveLength(6);
+    expect(state.board.hexes).toHaveLength(30);
+  });
+
+  it('keeps classic rooms on 19 hexes unless the host chooses the expansion', () => {
+    const { manager } = createTimedManager(52);
+    const hexCount = (maxPlayers: 4, options: { readonly grandFleet?: boolean }, socket: string) => {
+      const { code } = manager.createRoom(socket, 'Elena', maxPlayers, undefined, options).room;
+      for (let i = 0; i < 3; i++) manager.addBot(code, 'p1', 'navigator');
+      expect(() => manager.addBot(code, 'p1', 'navigator')).toThrow('completa');
+      return manager.startGame(code, 'p1').stateBySocketId.get(socket)!.board.hexes.length;
+    };
+    expect(hexCount(4, {}, 'sock-a')).toBe(19);
+    expect(hexCount(4, { grandFleet: true }, 'sock-b')).toBe(30);
+    expect(manager.createRoom('sock-c', 'Elena', 40 as never).room.maxPlayers).toBe(4);
+  });
+
+  it('gives each rival a short clock to build after every turn', () => {
+    const { manager, code, runUntil, runNext, advance } = startSixPeople(53);
+    const state = runUntil((s) => s.phase === 'SPECIAL_BUILD');
+    const builder = state.players[state.activePlayerIndex];
+    expect(builder.id).not.toBe(state.specialBuild?.turnOwnerId);
+    expect(manager.getRoomSnapshot(code)!.turnRemainingMs).toBe(20_000);
+    expect(state.specialBuild?.waitingPlayerIds).toEqual([]);
+
+    // Only the builder may act, and never trade
+    const other = state.players.find((p) => p.id !== builder.id)!;
+    expect(() => manager.handlePlayerAction(code, other.id, { type: 'end_turn' })).toThrow('No es tu turno');
+    expect(() =>
+      manager.handlePlayerAction(code, builder.id, { type: 'redeem_tide', receiveResource: 'ore' }),
+    ).toThrow();
+
+    // Time runs out: the next rival builds, or the next turn begins
+    advance(19_000);
+    expect(manager.runAutomation(code)).toBeNull();
+    const after = runNext(code)!.stateBySocketId.get('sock-1')!;
+    expect(`${after.phase}:${after.activePlayerIndex}`).not.toBe(`SPECIAL_BUILD:${state.activePlayerIndex}`);
+  });
+
+  it('lets a rival buy a card and pass, without refilling the clock', () => {
+    const { manager, code, runUntil, advance } = startSixPeople(54);
+    const canBuy = (s: GameState) => {
+      if (s.phase !== 'SPECIAL_BUILD') return false;
+      const id = s.players[s.activePlayerIndex].id;
+      const own = manager.joinRoom(`sock-${id.slice(1)}`, code, '', tokens.get(id)).gameState!;
+      const hand = own.players[own.activePlayerIndex].resources;
+      return Object.entries(CARD).every(([res, n]) => hand[res as keyof ResourceHand] >= n);
+    };
+    const tokens = new Map<string, string>();
+    // Session tokens are private: read them from the room the manager keeps
+    const rooms = (manager as unknown as {
+      rooms: Map<string, { players: { id: string; sessionToken: string }[] }>;
+    }).rooms;
+    for (const p of rooms.get(code)!.players) tokens.set(p.id, p.sessionToken);
+
+    const state = runUntil(canBuy);
+    const { id } = state.players[state.activePlayerIndex];
+    advance(5_000);
+    const bought = manager.handlePlayerAction(code, id, { type: 'buy_maneuver' });
+    expect(bought.snapshot.turnRemainingMs).toBe(15_000);
+    const seen = bought.stateBySocketId.get(`sock-${id.slice(1)}`)!;
+    expect(seen.phase).toBe('SPECIAL_BUILD');
+    expect(seen.players[seen.activePlayerIndex].maneuverCards).toHaveLength(1);
+
+    const passed = manager.handlePlayerAction(code, id, { type: 'end_turn' }).stateBySocketId.get('sock-1')!;
+    expect(passed.players[passed.activePlayerIndex].id).not.toBe(id);
+  });
+
+  it('plays a whole match of one idle person and five bots', () => {
+    const { manager, runNext } = createTimedManager(55);
+    const { code } = manager.createRoom('sock-1', 'Elena', 6, undefined, {
+      victoryTarget: 8,
+      turnLimitSeconds: 60,
+    }).room;
+    for (let i = 0; i < 5; i++) manager.addBot(code, 'p1', 'strategist');
+    let state = manager.startGame(code, 'p1').stateBySocketId.get('sock-1')!;
+    const builders = new Set<string>();
+    for (let i = 0; i < 12_000 && state.phase !== 'GAME_OVER'; i++) {
+      state = runNext(code)!.stateBySocketId.get('sock-1')!;
+      if (state.phase === 'SPECIAL_BUILD') builders.add(state.players[state.activePlayerIndex].id);
+    }
+    expect(state.phase).toBe('GAME_OVER');
+    expect(builders.size).toBe(6);
+    expect(manager.getAutomationDelay(code)).toBeNull();
+  });
+});

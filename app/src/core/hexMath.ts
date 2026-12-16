@@ -1,4 +1,5 @@
 import type {
+  BoardSize,
   BuildingType,
   CubeCoord,
   Edge,
@@ -35,6 +36,27 @@ export const TERRAIN_POOL: readonly TerrainType[] = [
 /** Standard 18 Catan number tokens (2..12 excluding 7). */
 export const NUMBER_TOKENS: readonly number[] = [
   2, 3, 3, 4, 4, 5, 5, 6, 6, 8, 8, 9, 9, 10, 10, 11, 11, 12,
+];
+
+/** «Gran Flota»: 30 tiles in rows of 3-4-5-6-5-4-3, so the widest row is not centred on q = 0. */
+export const LARGE_BOARD_RADIUS = 3;
+
+export const LARGE_TERRAIN_COUNTS: Readonly<Record<TerrainType, number>> = {
+  wood: 6,
+  sheep: 6,
+  wheat: 6,
+  brick: 5,
+  ore: 5,
+  desert: 2,
+};
+
+const LARGE_TERRAIN_POOL: readonly TerrainType[] = (
+  Object.keys(LARGE_TERRAIN_COUNTS) as TerrainType[]
+).flatMap((terrain) => Array<TerrainType>(LARGE_TERRAIN_COUNTS[terrain]).fill(terrain));
+
+/** 28 tokens in the same proportions: three of each, two at both ends. */
+export const LARGE_NUMBER_TOKENS: readonly number[] = [
+  2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6, 8, 8, 8, 9, 9, 9, 10, 10, 10, 11, 11, 11, 12, 12,
 ];
 
 export const CUBE_DIRECTIONS: readonly CubeCoord[] = [
@@ -114,6 +136,22 @@ export function generateHexCoords(radius: number = BOARD_RADIUS): CubeCoord[] {
     }
   }
   return coords;
+}
+
+export function generateLargeHexCoords(): CubeCoord[] {
+  const coords: CubeCoord[] = [];
+  for (let r = -LARGE_BOARD_RADIUS; r <= LARGE_BOARD_RADIUS; r++) {
+    const qMin = -LARGE_BOARD_RADIUS + Math.max(0, -r);
+    const rowLength = 2 * LARGE_BOARD_RADIUS - Math.abs(r);
+    for (let q = qMin; q < qMin + rowLength; q++) {
+      coords.push({ q: normalizeZero(q), r: normalizeZero(r), s: normalizeZero(-q - r) });
+    }
+  }
+  return coords;
+}
+
+export function getBoardSizeOf(board: GameBoard): BoardSize {
+  return board.radius === LARGE_BOARD_RADIUS ? 'large' : 'standard';
 }
 
 export function cubeToPixel(coord: CubeCoord, size: number): Point2D {
@@ -329,13 +367,14 @@ function hasAdjacentRedNumbers(
 function assignTokensWithBacktracking(
   resourceHexes: readonly { readonly id: string; readonly coord: CubeCoord }[],
   rng: () => number,
+  tokens: readonly number[],
 ): Map<string, number> {
   const redTokens = shuffle(
-    NUMBER_TOKENS.filter((token) => isRedNumber(token)),
+    tokens.filter((token) => isRedNumber(token)),
     rng,
   );
   const nonRedTokens = shuffle(
-    NUMBER_TOKENS.filter((token) => !isRedNumber(token)),
+    tokens.filter((token) => !isRedNumber(token)),
     rng,
   );
 
@@ -398,31 +437,69 @@ interface TileContent {
   readonly isRich?: boolean;
 }
 
-const ISLE_RING: readonly TileContent[] = [
-  ...Array<TileContent>(4).fill({ terrain: 'desert', token: null, isSea: true }),
-  ...Array<TileContent>(2).fill({ terrain: 'desert', token: null }),
-];
-const ISLE_OUTER_TERRAINS: readonly TerrainType[] = [
-  'wood', 'wood', 'wood', 'brick', 'brick', 'brick', 'wheat', 'wheat', 'wheat', 'sheep', 'sheep',
-];
-/** The only other volcano is a poor one, so obsidian is fought over at the centre. */
-const ISLE_OUTER_ORE_TOKEN = 3;
-const ISLE_OUTER_TOKENS: readonly number[] = [4, 4, 5, 5, 6, 8, 9, 9, 10, 10, 11];
+const SEA_TILE: TileContent = { terrain: 'desert', token: null, isSea: true };
+const REEF_TILE: TileContent = { terrain: 'desert', token: null };
+
+interface IsleLayout {
+  readonly centre: readonly CubeCoord[];
+  /** Tokens of the second crater, if there is one: never red, since both touch. */
+  readonly secondCraterTokens: readonly [number, number] | null;
+  readonly ring: readonly TileContent[];
+  readonly outerTerrains: readonly TerrainType[];
+  readonly outerTokens: readonly number[];
+  /** The other volcanoes are poor ones, so obsidian is fought over at the centre. */
+  readonly outerOreTokens: readonly number[];
+}
+
+const ISLE_LAYOUTS: Readonly<Record<BoardSize, IsleLayout>> = {
+  standard: {
+    centre: [ORIGIN],
+    secondCraterTokens: null,
+    ring: [...Array<TileContent>(4).fill(SEA_TILE), ...Array<TileContent>(2).fill(REEF_TILE)],
+    outerTerrains: [
+      'wood', 'wood', 'wood', 'brick', 'brick', 'brick', 'wheat', 'wheat', 'wheat', 'sheep', 'sheep',
+    ],
+    outerTokens: [4, 4, 5, 5, 6, 8, 9, 9, 10, 10, 11],
+    outerOreTokens: [3],
+  },
+  large: {
+    centre: [{ q: -1, r: 0, s: 1 }, ORIGIN],
+    secondCraterTokens: [4, 10],
+    ring: [...Array<TileContent>(5).fill(SEA_TILE), ...Array<TileContent>(3).fill(REEF_TILE)],
+    outerTerrains: [
+      'wood', 'wood', 'wood', 'wood', 'wood', 'brick', 'brick', 'brick', 'brick', 'brick',
+      'wheat', 'wheat', 'wheat', 'wheat', 'sheep', 'sheep', 'sheep', 'sheep',
+    ],
+    outerTokens: [2, 4, 4, 5, 5, 5, 6, 6, 8, 8, 9, 9, 9, 10, 10, 11, 11, 12],
+    outerOreTokens: [3, 3],
+  },
+};
 
 /** Isla de Obsidiana: central volcano, ring of water and reefs, and a fertile outer ring. */
-function layOutObsidianIsle(coords: readonly CubeCoord[], rng: () => number): TileContent[] {
-  const ring = shuffle(ISLE_RING, rng);
-  const centreToken = rng() < 0.5 ? 6 : 8;
-  const terrains = shuffle(ISLE_OUTER_TERRAINS, rng);
-  const outerIds = coords.filter((c) => hexDistance(c, ORIGIN) === 2);
+function layOutObsidianIsle(
+  coords: readonly CubeCoord[],
+  rng: () => number,
+  size: BoardSize,
+): TileContent[] {
+  const layout = ISLE_LAYOUTS[size];
+  const distanceToCentre = (coord: CubeCoord) =>
+    Math.min(...layout.centre.map((centre) => hexDistance(coord, centre)));
+  const ring = shuffle(layout.ring, rng);
+  const craterTokens = [rng() < 0.5 ? 6 : 8];
+  if (layout.secondCraterTokens) {
+    craterTokens.push(layout.secondCraterTokens[rng() < 0.5 ? 0 : 1]);
+    if (rng() < 0.5) craterTokens.reverse();
+  }
+  const terrains = shuffle(layout.outerTerrains, rng);
+  const outerIds = coords.filter((c) => distanceToCentre(c) >= 2);
   let outer: TileContent[];
   let attempts = 0;
   do {
     attempts++;
     outer = shuffle(
       [
-        ...shuffle(ISLE_OUTER_TOKENS, rng).map((token, i) => ({ terrain: terrains[i], token })),
-        { terrain: 'ore' as const, token: ISLE_OUTER_ORE_TOKEN },
+        ...shuffle(layout.outerTokens, rng).map((token, i) => ({ terrain: terrains[i], token })),
+        ...layout.outerOreTokens.map((token) => ({ terrain: 'ore' as const, token })),
       ],
       rng,
     );
@@ -436,8 +513,8 @@ function layOutObsidianIsle(coords: readonly CubeCoord[], rng: () => number): Ti
     )
   );
   return coords.map((coord) => {
-    const distance = hexDistance(coord, ORIGIN);
-    if (distance === 0) return { terrain: 'ore', token: centreToken, isRich: true };
+    const distance = distanceToCentre(coord);
+    if (distance === 0) return { terrain: 'ore', token: craterTokens.pop()!, isRich: true };
     return (distance === 1 ? ring.pop() : outer.pop())!;
   });
 }
@@ -446,11 +523,12 @@ function assignNumberTokens(
   resourceHexes: readonly { readonly id: string; readonly coord: CubeCoord }[],
   rng: () => number,
   mapMode: MapMode,
+  tokens: readonly number[],
 ): Map<string, number> {
   const maxRandomAttempts = 500;
 
   for (let attempt = 0; attempt < maxRandomAttempts; attempt++) {
-    const shuffledTokens = shuffle(NUMBER_TOKENS, rng);
+    const shuffledTokens = shuffle(tokens, rng);
     const candidate = new Map<string, number>();
     for (let i = 0; i < resourceHexes.length; i++) {
       candidate.set(resourceHexes[i].id, shuffledTokens[i]);
@@ -460,10 +538,15 @@ function assignNumberTokens(
     }
   }
 
-  return assignTokensWithBacktracking(resourceHexes, rng);
+  return assignTokensWithBacktracking(resourceHexes, rng, tokens);
 }
 
-const PORT_SPECS: readonly { readonly ratio: 2 | 3; readonly resource: ResourceType | null }[] = [
+interface PortSpec {
+  readonly ratio: 2 | 3;
+  readonly resource: ResourceType | null;
+}
+
+const PORT_SPECS: readonly PortSpec[] = [
   { ratio: 3, resource: null },
   { ratio: 3, resource: null },
   { ratio: 3, resource: null },
@@ -475,10 +558,18 @@ const PORT_SPECS: readonly { readonly ratio: 2 | 3; readonly resource: ResourceT
   { ratio: 2, resource: 'ore' },
 ];
 
+/** «Gran Flota» adds one open dock and a second one for hemp. */
+const LARGE_PORT_SPECS: readonly PortSpec[] = [
+  ...PORT_SPECS,
+  { ratio: 3, resource: null },
+  { ratio: 2, resource: 'sheep' },
+];
+
 export function generatePorts(
   edges: readonly Edge[],
   verticesById: Readonly<Record<string, Vertex>>,
   rng: () => number,
+  specs: readonly PortSpec[] = PORT_SPECS,
 ): Port[] {
   const coastalEdges = edges
     .filter((edge) => edge.adjacentHexIds.length === 1)
@@ -496,13 +587,13 @@ export function generatePorts(
     })
     .sort((a, b) => a.angle - b.angle);
 
-  if (coastalEdges.length < PORT_SPECS.length) {
+  if (coastalEdges.length < specs.length) {
     return [];
   }
 
-  const shuffledSpecs = shuffle(PORT_SPECS, rng);
+  const shuffledSpecs = shuffle(specs, rng);
   return shuffledSpecs.map((spec, idx) => {
-    const coastalIndex = Math.floor((idx * coastalEdges.length) / PORT_SPECS.length);
+    const coastalIndex = Math.floor((idx * coastalEdges.length) / specs.length);
     const chosen = coastalEdges[coastalIndex].edge;
     return {
       id: `port:${chosen.id}`,
@@ -518,26 +609,33 @@ export function generatePorts(
  * Generates a randomized radius-2 Catan board (19 hexes, 54 vertices, 72 edges, 9 ports)
  * with the robber on the desert. In 'balanced' mode (default) no red numbers (6 or 8)
  * are adjacent; 'random' mode lets the tokens fall anywhere. 'fog' and 'obsidian_isle' are
- * scenarios on the same grid (see MapMode).
+ * scenarios on the same grid (see MapMode). The 'large' size of «Gran Flota» has 30 hexes,
+ * 80 vertices, 109 edges and 11 ports, with a second desert.
  */
 export function generateBoard(
   rng: () => number = Math.random,
   mapMode: MapMode = 'balanced',
+  size: BoardSize = 'standard',
 ): GameBoard {
-  const coords = generateHexCoords(BOARD_RADIUS);
+  const isLarge = size === 'large';
+  const coords = isLarge ? generateLargeHexCoords() : generateHexCoords(BOARD_RADIUS);
   const topology = buildBoardTopology(coords);
-  const isle = mapMode === 'obsidian_isle' ? layOutObsidianIsle(coords, rng) : null;
-  const terrains = isle ? isle.map((tile) => tile.terrain) : shuffle(TERRAIN_POOL, rng);
-  const isFoggy = (coord: CubeCoord) => mapMode === 'fog' && hexDistance(coord, ORIGIN) === BOARD_RADIUS;
+  const isle = mapMode === 'obsidian_isle' ? layOutObsidianIsle(coords, rng, size) : null;
+  const terrains = isle ? isle.map((tile) => tile.terrain) : shuffle(isLarge ? LARGE_TERRAIN_POOL : TERRAIN_POOL, rng);
+  const isCoastal = (coord: CubeCoord) =>
+    coords.filter((other) => areHexesAdjacent(coord, other)).length < 6;
+  const isFoggy = (coord: CubeCoord) => mapMode === 'fog' && isCoastal(coord);
 
   // The corsair starts in plain sight, and every tile under the fog rewards its finder.
-  const desertIndex = terrains.indexOf('desert');
-  if (isFoggy(coords[desertIndex])) {
-    const inner = coords.flatMap((coord, index) => (isFoggy(coord) ? [] : [index]));
+  coords.forEach((coord, index) => {
+    if (terrains[index] !== 'desert' || !isFoggy(coord)) return;
+    const inner = coords.flatMap((other, i) =>
+      isFoggy(other) || terrains[i] === 'desert' ? [] : [i],
+    );
     const swap = inner[Math.floor(rng() * inner.length)];
-    terrains[desertIndex] = terrains[swap];
+    terrains[index] = terrains[swap];
     terrains[swap] = 'desert';
-  }
+  });
 
   const hexDescriptors = coords.map((coord, index) => ({
     id: hexId(coord),
@@ -548,7 +646,12 @@ export function generateBoard(
   const resourceHexes = hexDescriptors.filter((hex) => hex.terrain !== 'desert');
   const tokensByHexId = isle
     ? new Map(hexDescriptors.map((hex, index) => [hex.id, isle[index].token]))
-    : assignNumberTokens(resourceHexes, rng, mapMode);
+    : assignNumberTokens(
+        resourceHexes,
+        rng,
+        mapMode,
+        isLarge ? LARGE_NUMBER_TOKENS : NUMBER_TOKENS,
+      );
 
   const robberHexId =
     hexDescriptors.find((hex, index) => hex.terrain === 'desert' && !isle?.[index].isSea)?.id ?? '';
@@ -583,10 +686,15 @@ export function generateBoard(
     edgesById[edge.id] = edge;
   }
 
-  const ports = generatePorts(topology.edges, verticesById, rng);
+  const ports = generatePorts(
+    topology.edges,
+    verticesById,
+    rng,
+    isLarge ? LARGE_PORT_SPECS : PORT_SPECS,
+  );
 
   return {
-    radius: BOARD_RADIUS,
+    radius: isLarge ? LARGE_BOARD_RADIUS : BOARD_RADIUS,
     hexes,
     vertices: topology.vertices,
     edges: topology.edges,

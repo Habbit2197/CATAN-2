@@ -112,16 +112,21 @@ function buildCoastPath(board: GameBoard, vertexPos: Record<string, Point2D>): s
     .join(' ')} Z`;
 }
 
+/** Everything is drawn around the middle of the island, which «Gran Flota» has between two tiles. */
 export function buildBoardGeometry(board: GameBoard, hexSize: number): BoardGeometry {
+  const us = board.vertices.map((vertex) => vertex.u);
+  const middle = latticeToPixel((Math.min(...us) + Math.max(...us)) / 2, 0, hexSize);
+  const centred = ({ x, y }: Point2D): Point2D => ({ x: x - middle.x, y });
+
   const vertexPos: Record<string, Point2D> = {};
   for (const vertex of board.vertices) {
-    vertexPos[vertex.id] = latticeToPixel(vertex.u, vertex.v, hexSize);
+    vertexPos[vertex.id] = centred(latticeToPixel(vertex.u, vertex.v, hexSize));
   }
 
   const hexes: HexGeo[] = board.hexes
     .map((hex) => {
-      const center = cubeToPixel(hex.coord, hexSize);
-      const corners = getHexCorners(hex.coord, hexSize);
+      const center = centred(cubeToPixel(hex.coord, hexSize));
+      const corners = getHexCorners(hex.coord, hexSize).map(centred);
       return {
         id: hex.id,
         terrain: hex.terrain,
@@ -176,7 +181,7 @@ export function buildBoardGeometry(board: GameBoard, hexSize: number): BoardGeom
     });
   }
 
-  const islandRadius = hexSize * Math.sqrt(3 * board.radius * (board.radius + 1) + 1);
+  const islandRadius = Math.max(...vertices.map(({ x, y }) => Math.hypot(x, y)));
   const oceanRadius = islandRadius + hexSize * 1.05;
   const halfExtent = oceanRadius + hexSize * 0.55;
 

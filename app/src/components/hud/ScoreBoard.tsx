@@ -33,7 +33,7 @@ export function ScoreBoard({
 
   return (
     <div className="scoreboard-wrap">
-      <div className="scoreboard" role="list" aria-label="Marcador de navegantes">
+      <div className={`scoreboard ${state.players.length > 4 ? 'is-fleet' : ''}`} role="list" aria-label="Marcador de navegantes">
         {state.players.map((player) => {
           const isActive = player.id === activeId;
           const cards = player.publicResourceCount ?? getTotalResourceCards(player.resources);

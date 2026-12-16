@@ -566,7 +566,7 @@ export function decideBotAction(
     return { type: 'move_robber', hexId: bestHex };
   }
 
-  // MAIN_ACTION
+  // MAIN_ACTION and SPECIAL_BUILD
   if (state.freeRoadsRemaining > 0) {
     const freeEdges = getLegalRoadEdges(state, false);
     if (freeEdges.length > 0) {
@@ -586,6 +586,9 @@ export function decideBotAction(
     const bestSettlement = pickByScore(legalSettlements, (id) => scoreVertex(state, id, active.id), level, rng);
     return { type: 'build_settlement', vertexId: bestSettlement };
   }
+
+  // Between turns there are no cards to play nor trades: only builds and purchases
+  const isSpecialBuild = state.phase === 'SPECIAL_BUILD';
 
   // Play an advantageous maneuver card if allowed this turn
   const playableCards = getPlayableManeuverCards(state);
@@ -638,7 +641,7 @@ export function decideBotAction(
   }
 
   // Redeem Tide Tokens if >= 3 to progress toward next build
-  if (active.tideTokens >= TIDE_TRADE_COST) {
+  if (!isSpecialBuild && active.tideTokens >= TIDE_TRADE_COST) {
     return {
       type: 'redeem_tide',
       receiveResource: chooseNeededResource(state),
@@ -646,7 +649,7 @@ export function decideBotAction(
   }
 
   // Apprentices overlook bank trades about half of the time.
-  const considersBank = level !== 'apprentice' || rng() < 0.5;
+  const considersBank = !isSpecialBuild && (level !== 'apprentice' || rng() < 0.5);
 
   // Trade with bank/ports only when it immediately unlocks a build goal
   const smartTrade = chooseBestTradeForGoal(state);

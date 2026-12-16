@@ -18,7 +18,7 @@ import {
   TIDE_TRADE_COST,
 } from '../../core/gameEngine.ts';
 import type { ResourceCost } from '../../core/gameEngine.ts';
-import { VICTORY_TARGETS } from '../../core/gameOptions.ts';
+import { GRAND_FLEET_MIN_PLAYERS, SPECIAL_BUILD_SECONDS, VICTORY_TARGETS } from '../../core/gameOptions.ts';
 import type { ResourceType } from '../../core/types.ts';
 import { getMissingMedal } from '../../utils/achievements.ts';
 import { playUiTap } from '../../utils/soundEffects.ts';
@@ -99,22 +99,31 @@ function GuideContent({ tab }: { readonly tab: GuideTab }) {
       );
     case 'turn':
       return (
-        <ol>
-          <Row icon="1" title="Tira los dados">
-            Las islas con ese número dan 1 recurso por puerto y 2 por ciudadela. Si no recibes nada,
-            ganas 1 Ficha de Marea (salvo con un 7).
-          </Row>
-          <Row icon="2" title="Comercia">
-            Haz ofertas a tus rivales o cambia con la banca a {BANK_TRADE_RATIO}:1. Los puertos
-            comerciales lo mejoran a 3:1 o 2:1, y {TIDE_TRADE_COST} Fichas de Marea valen 1 recurso.
-          </Row>
-          <Row icon="3" title="Construye">
-            Toca un punto del tablero y confirma. Entre dos puertos debe quedar al menos un vértice libre.
-          </Row>
-          <Row icon="4" title="Termina el turno">
-            Puedes comerciar y construir en cualquier orden antes de ceder el timón.
-          </Row>
-        </ol>
+        <>
+          <ol>
+            <Row icon="1" title="Tira los dados">
+              Las islas con ese número dan 1 recurso por puerto y 2 por ciudadela. Si no recibes nada,
+              ganas 1 Ficha de Marea (salvo con un 7).
+            </Row>
+            <Row icon="2" title="Comercia">
+              Haz ofertas a tus rivales o cambia con la banca a {BANK_TRADE_RATIO}:1. Los puertos
+              comerciales lo mejoran a 3:1 o 2:1, y {TIDE_TRADE_COST} Fichas de Marea valen 1 recurso.
+            </Row>
+            <Row icon="3" title="Construye">
+              Toca un punto del tablero y confirma. Entre dos puertos debe quedar al menos un vértice libre.
+            </Row>
+            <Row icon="4" title="Termina el turno">
+              Puedes comerciar y construir en cualquier orden antes de ceder el timón.
+            </Row>
+          </ol>
+          <ul>
+            <Row icon={<GameIcon name="helm" size={18} />} title={`Gran Flota: ${GRAND_FLEET_MIN_PLAYERS} o 6 navegantes`}>
+              Tras cada turno llega la Construcción Especial: por orden, los demás pueden construir o
+              comprar cartas, pero no comerciar ni jugarlas. Quien no puede pagar nada se salta, y online hay{' '}
+              {SPECIAL_BUILD_SECONDS} s por navegante. La victoria solo se reclama en el turno propio.
+            </Row>
+          </ul>
+        </>
       );
     case 'costs':
       return (

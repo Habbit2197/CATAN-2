@@ -90,12 +90,27 @@ export interface GameBoard {
   readonly mapMode?: MapMode;
 }
 
+/** Seat colours in joining order; the last two arrive with «Gran Flota» (5-6 players). */
+export const PLAYER_COLORS = {
+  red: '#ef4444',
+  blue: '#3b82f6',
+  amber: '#f59e0b',
+  green: '#10b981',
+  purple: '#a259e6',
+  copper: '#a9592b',
+} as const;
+
+/** 'standard' has 19 tiles; 'large' is the 30-tile map of «Gran Flota». */
+export type BoardSize = 'standard' | 'large';
+
 export type GamePhase =
   | 'SETUP_ROUND_1'
   | 'SETUP_ROUND_2'
   | 'ROLL_DICE'
   | 'MOVE_ROBBER'
   | 'MAIN_ACTION'
+  /** 5-6 players only: between turns, each rival may build or buy a card. */
+  | 'SPECIAL_BUILD'
   | 'GAME_OVER';
 
 export type SetupStep = 'SETTLEMENT' | 'ROAD';
@@ -232,6 +247,14 @@ export interface TurnLogEntry {
   readonly message: string;
 }
 
+/** While it lasts, `activePlayerIndex` points at whoever is building. */
+export interface SpecialBuild {
+  /** Whose turn has just ended; the next turn belongs to the seat after theirs. */
+  readonly turnOwnerId: string;
+  /** Rivals still to build, in seat order. Masked to [] for clients: it hints at their hands. */
+  readonly waitingPlayerIds: readonly string[];
+}
+
 export interface GameState {
   readonly board: GameBoard;
   readonly players: readonly PlayerState[];
@@ -257,6 +280,8 @@ export interface GameState {
   readonly lastDiscovery?: DiscoveryEvent | null;
   /** Exposed only to El Vigía during targeted robbery, masked otherwise. */
   readonly robberInspectableResources?: Readonly<Record<string, readonly ResourceType[]>>;
+  /** Set only during SPECIAL_BUILD. */
+  readonly specialBuild?: SpecialBuild | null;
   readonly activeTradeOffer: TradeOffer | null;
   readonly nextTradeId: number;
   readonly maneuverDeck: readonly ManeuverCardType[];

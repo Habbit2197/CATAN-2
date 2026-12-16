@@ -1,6 +1,8 @@
 import { CAPTAIN_ORDER, CAPTAINS } from './captains.ts';
 import type { CaptainId } from './captains.ts';
+import { GRAND_FLEET_MIN_PLAYERS, MAX_PLAYERS } from './gameOptions.ts';
 import { getHexYield } from './hexMath.ts';
+import { PLAYER_COLORS } from './types.ts';
 import type {
   Building,
   DiceRoll,
@@ -47,11 +49,19 @@ export const MANEUVER_COST: ResourceCost = {
   ore: 1,
 };
 
+/** The classic crew of four. */
 export const DEFAULT_PLAYER_PRESETS: readonly PlayerConfig[] = [
-  { id: 'p1', name: 'Elena', color: '#ef4444' },
-  { id: 'p2', name: 'Mateo', color: '#3b82f6' },
-  { id: 'p3', name: 'Sofía', color: '#f59e0b' },
-  { id: 'p4', name: 'Lucas', color: '#10b981' },
+  { id: 'p1', name: 'Elena', color: PLAYER_COLORS.red },
+  { id: 'p2', name: 'Mateo', color: PLAYER_COLORS.blue },
+  { id: 'p3', name: 'Sofía', color: PLAYER_COLORS.amber },
+  { id: 'p4', name: 'Lucas', color: PLAYER_COLORS.green },
+];
+
+/** Every seat that a match can have, in joining order. */
+export const SEAT_PRESETS: readonly PlayerConfig[] = [
+  ...DEFAULT_PLAYER_PRESETS,
+  { id: 'p5', name: 'Valeria', color: PLAYER_COLORS.purple },
+  { id: 'p6', name: 'Bruno', color: PLAYER_COLORS.copper },
 ];
 
 export const MANEUVER_DECK_COUNTS: Readonly<Record<ManeuverCardType, number>> = {
@@ -60,6 +70,15 @@ export const MANEUVER_DECK_COUNTS: Readonly<Record<ManeuverCardType, number>> = 
   road_building: 2,
   year_of_plenty: 2,
   monopoly: 2,
+};
+
+/** 34 cards, so that five or six navigators do not run out of them. */
+export const LARGE_MANEUVER_DECK_COUNTS: Readonly<Record<ManeuverCardType, number>> = {
+  knight: 20,
+  victory_point: 5,
+  road_building: 3,
+  year_of_plenty: 3,
+  monopoly: 3,
 };
 
 const RESOURCE_TYPES: readonly ResourceType[] = [
@@ -217,15 +236,17 @@ function shuffle<T>(items: readonly T[], rng: () => number): T[] {
 
 export function createManeuverDeck(
   rng: () => number = Math.random,
+  counts: Readonly<Record<ManeuverCardType, number>> = MANEUVER_DECK_COUNTS,
 ): ManeuverCardType[] {
-  const deck: ManeuverCardType[] = [
-    ...Array<ManeuverCardType>(MANEUVER_DECK_COUNTS.knight).fill('knight'),
-    ...Array<ManeuverCardType>(MANEUVER_DECK_COUNTS.victory_point).fill('victory_point'),
-    ...Array<ManeuverCardType>(MANEUVER_DECK_COUNTS.road_building).fill('road_building'),
-    ...Array<ManeuverCardType>(MANEUVER_DECK_COUNTS.year_of_plenty).fill('year_of_plenty'),
-    ...Array<ManeuverCardType>(MANEUVER_DECK_COUNTS.monopoly).fill('monopoly'),
-  ];
+  const deck = (Object.keys(MANEUVER_DECK_COUNTS) as ManeuverCardType[]).flatMap((type) =>
+    Array<ManeuverCardType>(counts[type]).fill(type),
+  );
   return shuffle(deck, rng);
+}
+
+/** Phases in which the active player may build and buy cards. */
+export function isBuildPhase(phase: GamePhase): boolean {
+  return phase === 'MAIN_ACTION' || phase === 'SPECIAL_BUILD';
 }
 
 export function getActivePlayer(state: GameState): PlayerState {
@@ -788,6 +809,10 @@ function moveRobberOnBoard(board: GameBoard, targetHexId: string): GameBoard {
 }
 
 function applyVictoryCheck(state: GameState): GameState {
+  // Nobody wins between turns: points from the special build count once their turn begins.
+  if (state.phase === 'SPECIAL_BUILD') {
+    return state;
+  }
   const active = getActivePlayer(state);
   const totalVp = getEffectiveVictoryPoints(active);
   if (totalVp < state.victoryTarget) {
@@ -827,7 +852,7 @@ function applyVictoryCheck(state: GameState): GameState {
 }
 
 /**
- * Creates a fresh local or multiplayer game state for 2 to 4 players starting in SETUP_ROUND_1.
+ * Creates a fresh local or multiplayer game state for 2 to 6 players starting in SETUP_ROUND_1.
  */
 export function createGameState(
   board: GameBoard,
@@ -835,8 +860,8 @@ export function createGameState(
   victoryTarget: number = VICTORY_POINTS_TARGET,
   rng: () => number = Math.random,
 ): GameState {
-  if (playerConfigs.length < 2 || playerConfigs.length > 4) {
-    throw new Error('La partida requiere entre 2 y 4 jugadores.');
+  if (playerConfigs.length < 2 || playerConfigs.length > MAX_PLAYERS) {
+    throw new Error(`La partida requiere entre 2 y ${MAX_PLAYERS} jugadores.`);
   }
 
   const players: PlayerState[] = playerConfigs.map((cfg, index) => ({
@@ -887,9 +912,13 @@ export function createGameState(
     lastSteal: null,
     lastCaptainAbility: null,
     lastDiscovery: null,
+    specialBuild: null,
     activeTradeOffer: null,
     nextTradeId: 1,
-    maneuverDeck: createManeuverDeck(rng),
+    maneuverDeck: createManeuverDeck(
+      rng,
+      players.length >= GRAND_FLEET_MIN_PLAYERS ? LARGE_MANEUVER_DECK_COUNTS : MANEUVER_DECK_COUNTS,
+    ),
     maneuverPlayedThisTurn: false,
     freeRoadsRemaining: 0,
     returnPhaseAfterRobber: 'MAIN_ACTION',
@@ -985,7 +1014,7 @@ export function getLegalRoadEdges(
   state: GameState,
   checkAffordability: boolean = true,
 ): string[] {
-  if (state.phase !== 'MAIN_ACTION') {
+  if (!isBuildPhase(state.phase)) {
     return [];
   }
   const active = getActivePlayer(state);
@@ -1015,7 +1044,7 @@ export function getLegalSettlementVertices(
   state: GameState,
   checkAffordability: boolean = true,
 ): string[] {
-  if (state.phase !== 'MAIN_ACTION') {
+  if (!isBuildPhase(state.phase)) {
     return [];
   }
   const active = getActivePlayer(state);
@@ -1038,7 +1067,7 @@ export function getLegalCityVertices(
   state: GameState,
   checkAffordability: boolean = true,
 ): string[] {
-  if (state.phase !== 'MAIN_ACTION') {
+  if (!isBuildPhase(state.phase)) {
     return [];
   }
   const active = getActivePlayer(state);
@@ -1666,8 +1695,8 @@ export function buildRoad(
   edgeId: string,
   waivedResource?: 'wood' | 'brick',
 ): GameState {
-  if (state.phase !== 'MAIN_ACTION') {
-    throw new Error('Solo puedes construir rutas en MAIN_ACTION.');
+  if (!isBuildPhase(state.phase)) {
+    throw new Error('Ahora no puedes construir rutas.');
   }
   const active = getActivePlayer(state);
   if (getPlayerPieceCounts(state, active.id).roadsLeft === 0) {
@@ -1756,8 +1785,8 @@ export function buildRoad(
 }
 
 export function buildSettlement(state: GameState, vertexId: string): GameState {
-  if (state.phase !== 'MAIN_ACTION') {
-    throw new Error('Solo puedes fundar puertos en MAIN_ACTION.');
+  if (!isBuildPhase(state.phase)) {
+    throw new Error('Ahora no puedes fundar puertos.');
   }
   const active = getActivePlayer(state);
   if (!canAfford(active.resources, SETTLEMENT_COST)) {
@@ -1805,8 +1834,8 @@ export function buildSettlement(state: GameState, vertexId: string): GameState {
 }
 
 export function buildCity(state: GameState, vertexId: string): GameState {
-  if (state.phase !== 'MAIN_ACTION') {
-    throw new Error('Solo puedes ampliar a ciudadela en MAIN_ACTION.');
+  if (!isBuildPhase(state.phase)) {
+    throw new Error('Ahora no puedes ampliar a ciudadela.');
   }
   const active = getActivePlayer(state);
   const usesForgerDiscount =
@@ -1858,8 +1887,8 @@ export function buildCity(state: GameState, vertexId: string): GameState {
 }
 
 export function buyManeuverCard(state: GameState): GameState {
-  if (state.phase !== 'MAIN_ACTION') {
-    throw new Error('Solo puedes comprar cartas de maniobra en MAIN_ACTION.');
+  if (!isBuildPhase(state.phase)) {
+    throw new Error('Ahora no puedes comprar cartas de maniobra.');
   }
   if (state.maneuverDeck.length === 0) {
     throw new Error('No quedan cartas en el mazo de maniobras.');
@@ -2559,13 +2588,78 @@ export function applyPlayerTradeAction(
   }
 }
 
+/** Whether a navigator has anything to do in the special build: otherwise they are skipped. */
+function canUseSpecialBuild(state: GameState, playerId: string): boolean {
+  const asBuilder: GameState = {
+    ...state,
+    phase: 'SPECIAL_BUILD',
+    activePlayerIndex: state.players.findIndex((p) => p.id === playerId),
+    freeRoadsRemaining: 0,
+  };
+  return (
+    (state.maneuverDeck.length > 0 &&
+      canAfford(getActivePlayer(asBuilder).resources, MANEUVER_COST)) ||
+    getLegalRoadEdges(asBuilder).length > 0 ||
+    getLegalSettlementVertices(asBuilder).length > 0 ||
+    getLegalCityVertices(asBuilder).length > 0
+  );
+}
+
+/** Hands the tools to the next rival who can use them, or starts the next turn. */
+function advanceSpecialBuild(
+  state: GameState,
+  turnOwnerId: string,
+  candidateIds: readonly string[],
+  message: string,
+): GameState {
+  const nextAt = candidateIds.findIndex((id) => canUseSpecialBuild(state, id));
+  const ownerIndex = state.players.findIndex((p) => p.id === turnOwnerId);
+  if (nextAt === -1) {
+    return startNextTurn(state, ownerIndex, message);
+  }
+  const builderIndex = state.players.findIndex((p) => p.id === candidateIds[nextAt]);
+  return {
+    ...state,
+    phase: 'SPECIAL_BUILD',
+    activePlayerIndex: builderIndex,
+    specialBuild: { turnOwnerId, waitingPlayerIds: candidateIds.slice(nextAt + 1) },
+    activeTradeOffer: null,
+    freeRoadsRemaining: 0,
+    ...appendLog(
+      state,
+      getActivePlayer(state),
+      `${message} Construcción Especial de ${state.players[builderIndex].name}.`,
+      'SPECIAL_BUILD',
+    ),
+  };
+}
+
+/**
+ * Ends the turn or, during the special build, passes. With 5-6 players every turn is
+ * followed by a special build, in which the others may build or buy cards in seat order.
+ */
 export function endTurn(state: GameState): GameState {
+  const active = getActivePlayer(state);
+  if (state.phase === 'SPECIAL_BUILD' && state.specialBuild) {
+    const { turnOwnerId, waitingPlayerIds } = state.specialBuild;
+    return advanceSpecialBuild(state, turnOwnerId, waitingPlayerIds, 'Dejó las herramientas.');
+  }
   if (state.phase !== 'MAIN_ACTION') {
     throw new Error('Solo puedes terminar el turno durante MAIN_ACTION.');
   }
+  if (state.players.length < GRAND_FLEET_MIN_PLAYERS) {
+    return startNextTurn(state, state.activePlayerIndex, 'Terminó su turno.');
+  }
+  const rivalIds = [
+    ...state.players.slice(state.activePlayerIndex + 1),
+    ...state.players.slice(0, state.activePlayerIndex),
+  ].map((p) => p.id);
+  return advanceSpecialBuild(state, active.id, rivalIds, 'Terminó su turno.');
+}
 
+function startNextTurn(state: GameState, turnOwnerIndex: number, message: string): GameState {
   const active = getActivePlayer(state);
-  const nextPlayerIndex = (state.activePlayerIndex + 1) % state.players.length;
+  const nextPlayerIndex = (turnOwnerIndex + 1) % state.players.length;
   const nextTurn = nextPlayerIndex === 0 ? state.turnNumber + 1 : state.turnNumber;
   const nextSequence = state.turnSequence + 1;
   const nextPlayer = state.players[nextPlayerIndex];
@@ -2573,7 +2667,7 @@ export function endTurn(state: GameState): GameState {
   const logUpdate = appendLog(
     state,
     active,
-    `Terminó su turno. Turno de ${nextPlayer.name}.`,
+    `${message} Turno de ${nextPlayer.name}.`,
     'ROLL_DICE',
     nextTurn,
   );
@@ -2586,6 +2680,7 @@ export function endTurn(state: GameState): GameState {
     turnNumber: nextTurn,
     turnSequence: nextSequence,
     phase: 'ROLL_DICE',
+    specialBuild: null,
     activeTradeOffer: null,
     maneuverPlayedThisTurn: false,
     freeRoadsRemaining: 0,
@@ -2680,6 +2775,7 @@ export function filterStateForPlayer(
     board: maskHiddenHexes(state.board),
     robberInspectableResources,
     lastSteal,
+    specialBuild: state.specialBuild ? { ...state.specialBuild, waitingPlayerIds: [] } : null,
     maneuverDeck: maskedDeck,
     players: filteredPlayers,
   };

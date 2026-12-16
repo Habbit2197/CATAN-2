@@ -25,7 +25,7 @@ const RULES: readonly (readonly [RegExp, LogCategory])[] = [
   [/intercamb|canjeó|oferta|contraofertó/i, 'trade'],
 ];
 
-/** null for entries that only mark time: the start of the match and the end of a turn. */
+/** null for entries that only mark time: the start of the match and changes of turn. */
 export function getLogCategory(message: string): LogCategory | null {
   return RULES.find(([pattern]) => pattern.test(message))?.[1] ?? null;
 }

@@ -3902,3 +3902,47 @@
     padding-top: 36px;
   }
 }
+
+/* =========================================================
+   GRAN FLOTA (5-6 navigators)
+   ========================================================= */
+@media (max-width: 900px) {
+  .scoreboard.is-fleet {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 760px) and (min-height: 721px) {
+  /* Two rows of three: six chips in one line would cut their figures */
+  .scoreboard.is-fleet {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) and (max-height: 720px) {
+  /* Short phones need that second row for the board: route and knights move to the popover */
+  .scoreboard.is-fleet {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 3px;
+  }
+
+  .is-fleet .score-chip {
+    grid-template-columns: auto minmax(0, 1fr);
+    padding: 3px 4px;
+    column-gap: 3px;
+  }
+
+  .is-fleet .score-name {
+    font-size: 0.64rem;
+  }
+
+  .is-fleet .score-stats {
+    grid-column: auto;
+    justify-content: flex-end;
+  }
+
+  .is-fleet .score-stats > span:not(:first-child) {
+    display: none;
+  }
+}

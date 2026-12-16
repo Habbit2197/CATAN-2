@@ -1,11 +1,15 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { BOT_LEVELS } from '../../core/botPlayer.ts';
-import { CAPTAIN_ORDER, getCaptainDef } from '../../core/captains.ts';
+import { CAPTAIN_ORDER, getCaptainDef, STARTER_CAPTAINS } from '../../core/captains.ts';
 import type { CaptainId } from '../../core/captains.ts';
-import { DEFAULT_PLAYER_PRESETS } from '../../core/gameEngine.ts';
-import { DEFAULT_GAME_OPTIONS } from '../../core/gameOptions.ts';
-import type { GameOptions } from '../../core/gameOptions.ts';
+import { SEAT_PRESETS } from '../../core/gameEngine.ts';
+import {
+  DEFAULT_GAME_OPTIONS,
+  GRAND_FLEET_MIN_PLAYERS,
+  SEAT_COUNTS,
+} from '../../core/gameOptions.ts';
+import type { GameOptions, SeatCount } from '../../core/gameOptions.ts';
 import type { BotLevel, PlayerConfig } from '../../core/types.ts';
 import type { useMultiplayerGame } from '../../hooks/useMultiplayerGame.ts';
 import { applyUpdate, useHasNetwork, useUpdateReady } from '../../utils/pwa.ts';
@@ -33,7 +37,7 @@ const MENU_ENTRIES: readonly {
   readonly title: string;
   readonly hint: string;
 }[] = [
-  { view: 'vs_bots', icon: 'helm', title: 'Contra la IA', hint: 'Tú frente a 2 o 3 capitanes rivales' },
+  { view: 'vs_bots', icon: 'helm', title: 'Contra la IA', hint: 'Tú frente a 2, 3, 4 o 5 rivales' },
   { view: 'pass_and_play', icon: 'hand', title: 'Pasa y juega', hint: 'Varias personas, un dispositivo' },
   { view: 'online', icon: 'compass', title: 'Online', hint: 'Crea una sala o únete con un código' },
 ];
@@ -84,10 +88,11 @@ function Choice<T extends string | number>({
   );
 }
 
-const SEAT_OPTIONS = [
-  { value: 3, title: '3 navegantes' },
-  { value: 4, title: '4 navegantes' },
-] as const;
+const SEAT_OPTIONS = SEAT_COUNTS.map((count) => ({
+  value: count,
+  title: `${count}`,
+  hint: count >= GRAND_FLEET_MIN_PLAYERS ? 'Gran Flota' : 'navegantes',
+}));
 
 function Panel({
   title,
@@ -131,13 +136,16 @@ function LocalSetup({
   readonly onStart: (players: readonly PlayerConfig[], options: GameOptions) => void;
 }) {
   const vsBots = mode === 'vs_bots';
-  const [seats, setSeats] = useState<3 | 4>(4);
+  const [seats, setSeats] = useState<SeatCount>(4);
   const [botLevel, setBotLevel] = useState<BotLevel>('navigator');
   const [options, setOptions] = useState<GameOptions>(DEFAULT_GAME_OPTIONS);
   const [crew, setCrew] = useState(() =>
-    DEFAULT_PLAYER_PRESETS.map((preset, idx) => ({
+    SEAT_PRESETS.map((preset, idx) => ({
       ...preset,
-      captainId: CAPTAIN_ORDER[idx % CAPTAIN_ORDER.length],
+      // People start from captains that nobody has to unlock
+      captainId: vsBots
+        ? CAPTAIN_ORDER[idx % CAPTAIN_ORDER.length]
+        : STARTER_CAPTAINS[idx % STARTER_CAPTAINS.length],
     })),
   );
   const [selectedSeat, setSelectedSeat] = useState(0);
@@ -181,7 +189,11 @@ function LocalSetup({
           onChange={setBotLevel}
         />
       )}
-      <GameOptionsPicker value={options} onChange={setOptions} />
+      <GameOptionsPicker
+        value={options}
+        onChange={setOptions}
+        isFleetRequired={seats >= GRAND_FLEET_MIN_PLAYERS}
+      />
 
       <div className="crew-list" role="group" aria-label="Navegantes">
         {crew.slice(0, seats).map((seat, idx) => (
@@ -234,9 +246,9 @@ function OnlineSetup({
 }) {
   const hasNetwork = useHasNetwork();
   const [tab, setTab] = useState<'create' | 'join'>(inviteCode ? 'join' : 'create');
-  const [seats, setSeats] = useState<3 | 4>(4);
+  const [seats, setSeats] = useState<SeatCount>(4);
   const [options, setOptions] = useState<GameOptions>(DEFAULT_GAME_OPTIONS);
-  const [name, setName] = useState(inviteCode ? '' : DEFAULT_PLAYER_PRESETS[0].name);
+  const [name, setName] = useState(inviteCode ? '' : SEAT_PRESETS[0].name);
   const [captainId, setCaptainId] = useState<CaptainId>(CAPTAIN_ORDER[0]);
   const [code, setCode] = useState(inviteCode ?? '');
   const canJoin = !mp.connecting && code.trim().length === 4;
@@ -310,7 +322,12 @@ function OnlineSetup({
       {tab === 'create' ? (
         <>
           <Choice label="Tripulación" options={SEAT_OPTIONS} value={seats} onChange={setSeats} />
-          <GameOptionsPicker value={options} onChange={setOptions} withTurnLimit />
+          <GameOptionsPicker
+            withTurnLimit
+            isFleetRequired={seats >= GRAND_FLEET_MIN_PLAYERS}
+            value={options}
+            onChange={setOptions}
+          />
           <p className="setup-note">
             Dentro de la sala podrás cubrir los puestos libres con navegantes de la IA.
           </p>
@@ -474,6 +491,7 @@ function OnlineLobby({
       {room.options && (
         <GameOptionsPicker
           withTurnLimit
+          isFleetRequired={room.maxPlayers >= GRAND_FLEET_MIN_PLAYERS}
           value={room.options}
           onChange={isHost ? (next) => ignoreRejection(mp.updateRoomOptions(next)) : undefined}
         />

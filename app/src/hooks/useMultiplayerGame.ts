@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Socket } from 'socket.io-client';
 import type { CaptainId } from '../core/captains.ts';
 import { DEFAULT_GAME_OPTIONS } from '../core/gameOptions.ts';
-import type { GameOptions } from '../core/gameOptions.ts';
+import type { GameOptions, SeatCount } from '../core/gameOptions.ts';
 import { getReactionText, REACTION_VISIBLE_MS } from '../core/reactions.ts';
 import type { ReactionEvent, ReactionId } from '../core/reactions.ts';
 import type { BotLevel, GameState, ResourceHand, ResourceType } from '../core/types.ts';
@@ -63,6 +63,7 @@ export type MultiplayerGameAction =
       readonly requesting: ResourceHand;
     }
   | { readonly type: 'discard_resources'; readonly discard: ResourceHand }
+  /** Also passes in the special build of 5-6 player matches. */
   | { readonly type: 'end_turn' };
 
 export interface OnlineRoomPlayer {
@@ -81,7 +82,7 @@ export interface OnlineRoomPlayer {
 export interface OnlineRoomSnapshot {
   readonly code: string;
   readonly hostPlayerId: string;
-  readonly maxPlayers: 3 | 4;
+  readonly maxPlayers: SeatCount;
   readonly started: boolean;
   /** Absent when talking to a server deployed before lobby options existed. */
   readonly options?: GameOptions;
@@ -405,7 +406,7 @@ export function useMultiplayerGame(serverUrl?: string) {
   const createRoom = useCallback(
     async (
       playerName: string,
-      maxPlayers: 3 | 4 = 4,
+      maxPlayers: SeatCount = 4,
       captainId: CaptainId = 'cartographer',
       options: GameOptions = DEFAULT_GAME_OPTIONS,
     ) => {

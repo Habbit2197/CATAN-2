@@ -9,7 +9,7 @@ import {
   respondBotToRoomTradeOffer,
   stepBot,
 } from '../../app/src/core/botPlayer.ts';
-import { CAPTAIN_ORDER, CAPTAINS } from '../../app/src/core/captains.ts';
+import { CAPTAIN_ORDER, CAPTAINS, STARTER_CAPTAINS } from '../../app/src/core/captains.ts';
 import type { CaptainId } from '../../app/src/core/captains.ts';
 import {
   agreeToPlayerTrade,
@@ -20,12 +20,12 @@ import {
   confirmPlayerTrade,
   counterPlayerTrade,
   createGameState,
-  DEFAULT_PLAYER_PRESETS,
   discardResources,
   endTurn,
   filterStateForPlayer,
   getActivePlayer,
   getPendingDiscards,
+  isBuildPhase,
   moveRobber,
   placeSetupRoad,
   placeSetupSettlement,
@@ -34,15 +34,20 @@ import {
   redeemTideTokens,
   rejectPlayerTrade,
   rollDice,
+  SEAT_PRESETS,
   stealFromVictim,
   TRADE_ACTION_TYPES,
   tradeWithBank,
 } from '../../app/src/core/gameEngine.ts';
 import {
   DEFAULT_GAME_OPTIONS,
+  getBoardSize,
+  GRAND_FLEET_MIN_PLAYERS,
   normalizeGameOptions,
+  normalizeSeatCount,
+  SPECIAL_BUILD_SECONDS,
 } from '../../app/src/core/gameOptions.ts';
-import type { GameOptions } from '../../app/src/core/gameOptions.ts';
+import type { GameOptions, SeatCount } from '../../app/src/core/gameOptions.ts';
 import { generateBoard } from '../../app/src/core/hexMath.ts';
 import { getReactionText, REACTION_COOLDOWN_MS } from '../../app/src/core/reactions.ts';
 import type { ReactionEvent, ReactionId } from '../../app/src/core/reactions.ts';
@@ -72,7 +77,7 @@ interface InternalRoomPlayer {
 interface InternalRoom {
   readonly code: string;
   hostPlayerId: string;
-  readonly maxPlayers: 3 | 4;
+  readonly maxPlayers: SeatCount;
   readonly players: InternalRoomPlayer[];
   options: GameOptions;
   gameState: GameState | null;
@@ -103,9 +108,19 @@ function hasConnectedPerson(room: InternalRoom): boolean {
   return room.players.some((p) => p.botLevel === null && p.connected);
 }
 
+/** A room for five or six always sails with «Gran Flota», whoever ends up aboard. */
+function normalizeRoomOptions(
+  raw: unknown,
+  maxPlayers: SeatCount,
+  base?: GameOptions,
+): GameOptions {
+  const options = normalizeGameOptions(raw, base);
+  return maxPlayers >= GRAND_FLEET_MIN_PLAYERS ? { ...options, grandFleet: true } : options;
+}
+
 /** First free seat: someone may have left the lobby before this player arrived. */
 function findFreeSeat(room: InternalRoom): number {
-  return DEFAULT_PLAYER_PRESETS.findIndex(
+  return SEAT_PRESETS.findIndex(
     (_, index) => !room.players.some((p) => p.id === `p${index + 1}`),
   );
 }
@@ -156,6 +171,9 @@ function getClockKey(state: GameState): string | null {
   if (getActivePlayer(state).isBot) {
     return null;
   }
+  if (state.phase === 'SPECIAL_BUILD') {
+    return `special:${state.turnSequence}:${state.activePlayerIndex}`;
+  }
   return state.phase === 'SETUP_ROUND_1' || state.phase === 'SETUP_ROUND_2'
     ? `${state.phase}:${state.activePlayerIndex}`
     : `turn:${state.turnSequence}`;
@@ -170,7 +188,7 @@ function playOverdueStep(state: GameState, rng: () => number): GameState {
   if (state.phase === 'ROLL_DICE') {
     return rollDice(state, rng);
   }
-  if (state.phase === 'MAIN_ACTION') {
+  if (isBuildPhase(state.phase)) {
     return endTurn(state);
   }
   // Opening placements and the corsair have no neutral choice: take the bot's one.
@@ -245,12 +263,13 @@ export class RoomManager {
   public createRoom(
     socketId: string,
     playerName: string,
-    maxPlayers: 3 | 4 = 4,
+    requestedSeats: SeatCount = 4,
     captainId: CaptainId = CAPTAIN_ORDER[0],
     options: Partial<GameOptions> = DEFAULT_GAME_OPTIONS,
   ): SessionJoinPayload {
+    const maxPlayers = normalizeSeatCount(requestedSeats);
     const code = this.generateUniqueRoomCode();
-    const hostPreset = DEFAULT_PLAYER_PRESETS[0];
+    const hostPreset = SEAT_PRESETS[0];
     const hostPlayer: InternalRoomPlayer = {
       id: 'p1',
       name: playerName.trim() || hostPreset.name,
@@ -268,7 +287,7 @@ export class RoomManager {
       hostPlayerId: hostPlayer.id,
       maxPlayers,
       players: [hostPlayer],
-      options: normalizeGameOptions(options),
+      options: normalizeRoomOptions(options, maxPlayers),
       gameState: null,
       botDueAt: null,
       deadlineAt: null,
@@ -341,12 +360,12 @@ export class RoomManager {
     }
 
     const nextIndex = findFreeSeat(room);
-    const preset = DEFAULT_PLAYER_PRESETS[nextIndex];
+    const preset = SEAT_PRESETS[nextIndex];
     const newPlayer: InternalRoomPlayer = {
       id: `p${nextIndex + 1}`,
       name: playerName.trim() || preset.name,
       color: preset.color,
-      captainId: CAPTAIN_ORDER[nextIndex % CAPTAIN_ORDER.length],
+      captainId: STARTER_CAPTAINS[nextIndex % STARTER_CAPTAINS.length],
       sessionToken: randomUUID(),
       socketId,
       connected: true,
@@ -408,7 +427,7 @@ export class RoomManager {
     if (room.gameState !== null) {
       throw new Error('No puedes cambiar las opciones con la partida iniciada.');
     }
-    room.options = normalizeGameOptions(options, room.options);
+    room.options = normalizeRoomOptions(options, room.maxPlayers, room.options);
     // The rules changed, so everyone has to confirm again.
     for (const player of room.players) {
       player.ready = false;
@@ -461,7 +480,7 @@ export class RoomManager {
       throw new Error('La sala ya está completa.');
     }
     const index = findFreeSeat(room);
-    const preset = DEFAULT_PLAYER_PRESETS[index];
+    const preset = SEAT_PRESETS[index];
     room.players.push({
       id: `p${index + 1}`,
       name: `${preset.name} (IA)`,
@@ -530,7 +549,11 @@ export class RoomManager {
       captainId: p.captainId,
     }));
 
-    const board = generateBoard(this.rng, room.options.mapMode);
+    const board = generateBoard(
+      this.rng,
+      room.options.mapMode,
+      getBoardSize(configs.length, room.options),
+    );
     room.gameState = createGameState(
       board,
       configs,
@@ -726,7 +749,9 @@ export class RoomManager {
 
     const key = state ? getClockKey(state) : null;
     if (key !== room.clockKey) {
-      const limit = room.options.turnLimitSeconds;
+      // The special build is always timed, so that one person cannot hold up the other five
+      const limit =
+        state?.phase === 'SPECIAL_BUILD' ? SPECIAL_BUILD_SECONDS : room.options.turnLimitSeconds;
       room.clockKey = key;
       room.deadlineAt = key !== null && limit ? this.now() + limit * 1000 : null;
     }

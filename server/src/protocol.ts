@@ -1,6 +1,6 @@
 import type { CaptainId } from '../../app/src/core/captains.ts';
 import type { ReactionEvent, ReactionId } from '../../app/src/core/reactions.ts';
-import type { GameOptions } from '../../app/src/core/gameOptions.ts';
+import type { GameOptions, SeatCount } from '../../app/src/core/gameOptions.ts';
 import type {
   BotLevel,
   GameState,
@@ -64,6 +64,7 @@ export type ClientGameAction =
       readonly requesting: ResourceHand;
     }
   | { readonly type: 'discard_resources'; readonly discard: ResourceHand }
+  /** Also passes in the special build of 5-6 player matches. */
   | { readonly type: 'end_turn' };
 
 /** Payload of 'sendReaction'; the room receives a `ReactionEvent` as 'reaction'. */
@@ -89,7 +90,7 @@ export interface RoomPlayerInfo {
 export interface RoomSnapshot {
   readonly code: string;
   readonly hostPlayerId: string;
-  readonly maxPlayers: 3 | 4;
+  readonly maxPlayers: SeatCount;
   readonly started: boolean;
   readonly options: GameOptions;
   readonly players: readonly RoomPlayerInfo[];
