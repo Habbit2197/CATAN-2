@@ -31,6 +31,9 @@ import {
   TILE_INSET,
 } from './board/boardGeometry.ts';
 import type { BoardGeometry, CoastGeo, HexGeo } from './board/boardGeometry.ts';
+import { ChartTable, CompassRose } from './board/ChartTable.tsx';
+import { isDragGesture, resolveClickTarget } from './board/pointerTargets.ts';
+import type { HitTarget } from './board/pointerTargets.ts';
 import { ResourceFloats } from './board/ResourceFloats.tsx';
 import type { ResourceFlightItem, ResourceFloatItem } from './board/ResourceFloats.tsx';
 import { FogTileFace, IsletTileFace, RichPlaque, ScenarioDefs, SeaTileFace } from './board/ScenarioTiles.tsx';
@@ -129,7 +132,6 @@ type GestureState =
 
 const MIN_SCALE = 0.75;
 const MAX_SCALE = 2.8;
-const DRAG_THRESHOLD_PX = 6;
 /** Above this many targets (opening settlements) only the focused spot shows a ghost. */
 const MAX_IDLE_GHOSTS = 16;
 const EMPTY_IDS: readonly string[] = [];
@@ -181,7 +183,7 @@ const SeaBaseLayer = memo(function SeaBaseLayer({ geo }: { readonly geo: BoardGe
   const rose = { x: -r * 0.66, y: r * 0.66, size: geo.hexSize * 0.5 };
 
   return (
-    <svg viewBox={geo.viewBox} className="board-layer board-layer-sea" aria-hidden="true">
+    <svg viewBox={geo.viewBox} className="board-layer board-layer-sea" pointerEvents="none" aria-hidden="true">
       <defs>
         <radialGradient id="ob-ocean" cx="50%" cy="46%" r="55%">
           <stop offset="0%" stopColor="#2f7b86" />
@@ -210,25 +212,28 @@ const SeaBaseLayer = memo(function SeaBaseLayer({ geo }: { readonly geo: BoardGe
         </pattern>
       </defs>
 
-      {/* Contact shadow on the table */}
-      <circle cx={geo.hexSize * 0.12} cy={geo.hexSize * 0.22} r={r + frame * 1.9} fill="url(#ob-table-shadow)" />
+      {/* Round table: wide screens lay the chart on a larger one (ChartTable) */}
+      <g className="sea-round-table">
+        {/* Contact shadow on the table */}
+        <circle cx={geo.hexSize * 0.12} cy={geo.hexSize * 0.22} r={r + frame * 1.9} fill="url(#ob-table-shadow)" />
 
-      {/* Aged brass frame */}
-      <circle r={r + frame} fill="url(#ob-brass)" />
-      <circle r={r + frame - 1.5} fill="none" stroke="#f6e2a8" strokeOpacity="0.45" strokeWidth="1" />
-      <circle r={r + 2.5} fill="none" stroke="#3b2a10" strokeWidth="3" />
-      {rivets.map((a) => (
-        <g key={a} transform={`translate(${Math.cos(a) * (r + frame * 0.55)} ${Math.sin(a) * (r + frame * 0.55)})`}>
-          <circle r="2.3" fill="#6b4f20" />
-          <circle cx="-0.6" cy="-0.6" r="1.3" fill="#f3dd9c" opacity="0.85" />
-        </g>
-      ))}
+        {/* Aged brass frame */}
+        <circle r={r + frame} fill="url(#ob-brass)" />
+        <circle r={r + frame - 1.5} fill="none" stroke="#f6e2a8" strokeOpacity="0.45" strokeWidth="1" />
+        <circle r={r + 2.5} fill="none" stroke="#3b2a10" strokeWidth="3" />
+        {rivets.map((a) => (
+          <g key={a} transform={`translate(${Math.cos(a) * (r + frame * 0.55)} ${Math.sin(a) * (r + frame * 0.55)})`}>
+            <circle r="2.3" fill="#6b4f20" />
+            <circle cx="-0.6" cy="-0.6" r="1.3" fill="#f3dd9c" opacity="0.85" />
+          </g>
+        ))}
 
-      {/* Ocean */}
-      <circle r={r} fill="url(#ob-ocean)" />
-      {/* Moonlight: the stylesheet only lights it at night */}
-      <circle className="sea-moonlight" r={r} fill="url(#ob-moonlight)" opacity="0" />
-      <circle r={r} fill="url(#ob-sea-ripples)" />
+        {/* Ocean */}
+        <circle r={r} fill="url(#ob-ocean)" />
+        {/* Moonlight: the stylesheet only lights it at night */}
+        <circle className="sea-moonlight" r={r} fill="url(#ob-moonlight)" opacity="0" />
+        <circle r={r} fill="url(#ob-sea-ripples)" />
+      </g>
 
       {/* Chart graduation ring */}
       <circle r={r - 7} fill="none" stroke="#e9d9ad" strokeOpacity="0.35" strokeWidth="0.8" />
@@ -246,51 +251,28 @@ const SeaBaseLayer = memo(function SeaBaseLayer({ geo }: { readonly geo: BoardGe
       ))}
 
       {/* Rhumb lines of a portolan chart */}
-      {rhumbs.map((a, i) => (
-        <line
-          key={a}
-          x1={rose.x}
-          y1={rose.y}
-          x2={rose.x + Math.cos(a) * r * 2.2}
-          y2={rose.y + Math.sin(a) * r * 2.2}
-          stroke={i % 2 === 0 ? '#e9d9ad' : '#9ec9c7'}
-          strokeOpacity={i % 2 === 0 ? 0.16 : 0.1}
-          strokeWidth="0.7"
-          clipPath="url(#ob-ocean-clip)"
-        />
-      ))}
+      <g className="sea-rose">
+        {rhumbs.map((a, i) => (
+          <line
+            key={a}
+            x1={rose.x}
+            y1={rose.y}
+            x2={rose.x + Math.cos(a) * r * 2.2}
+            y2={rose.y + Math.sin(a) * r * 2.2}
+            stroke={i % 2 === 0 ? '#e9d9ad' : '#9ec9c7'}
+            strokeOpacity={i % 2 === 0 ? 0.16 : 0.1}
+            strokeWidth="0.7"
+            clipPath="url(#ob-ocean-clip)"
+          />
+        ))}
+      </g>
       <clipPath id="ob-ocean-clip">
         <circle r={r - 7} />
       </clipPath>
 
       {/* Compass rose */}
-      <g transform={`translate(${rose.x} ${rose.y})`} opacity="0.85">
-        <circle r={rose.size * 0.62} fill="#0d2a3d" opacity="0.35" />
-        <circle r={rose.size * 0.62} fill="none" stroke="#e9d9ad" strokeOpacity="0.6" strokeWidth="0.8" />
-        {[0, 90, 180, 270].map((deg) => (
-          <g key={deg} transform={`rotate(${deg})`}>
-            <polygon points={`0,${-rose.size} ${rose.size * 0.13},${-rose.size * 0.16} 0,0`} fill="#efe1b8" />
-            <polygon points={`0,${-rose.size} ${-rose.size * 0.13},${-rose.size * 0.16} 0,0`} fill="#9c8455" />
-          </g>
-        ))}
-        {[45, 135, 225, 315].map((deg) => (
-          <g key={deg} transform={`rotate(${deg})`}>
-            <polygon points={`0,${-rose.size * 0.62} ${rose.size * 0.09},${-rose.size * 0.12} 0,0`} fill="#c9b27c" />
-            <polygon points={`0,${-rose.size * 0.62} ${-rose.size * 0.09},${-rose.size * 0.12} 0,0`} fill="#6e5b36" />
-          </g>
-        ))}
-        <circle r={rose.size * 0.08} fill="#a3122a" />
-        <text
-          y={-rose.size * 1.18}
-          textAnchor="middle"
-          dominantBaseline="central"
-          fill="#efe1b8"
-          fontSize={rose.size * 0.34}
-          fontWeight={700}
-          fontFamily="'Cormorant Garamond', Georgia, serif"
-        >
-          N
-        </text>
+      <g className="sea-rose" transform={`translate(${rose.x} ${rose.y})`} opacity="0.85">
+        <CompassRose size={rose.size} />
       </g>
     </svg>
   );
@@ -312,7 +294,7 @@ const WaveletLayer = memo(function WaveletLayer({ geo }: { readonly geo: BoardGe
   }, [geo]);
 
   return (
-    <svg viewBox={geo.viewBox} className="board-layer board-layer-wavelets" aria-hidden="true">
+    <svg viewBox={geo.viewBox} className="board-layer board-layer-wavelets" pointerEvents="none" aria-hidden="true">
       {wavelets.map((w, i) => (
         <path
           key={i}
@@ -369,7 +351,7 @@ const ShoalLayer = memo(function ShoalLayer({
 }) {
   const size = geo.hexSize;
   return (
-    <svg viewBox={geo.viewBox} className="board-layer board-layer-shoal" aria-hidden="true">
+    <svg viewBox={geo.viewBox} className="board-layer board-layer-shoal" pointerEvents="none" aria-hidden="true">
       {/* Lagoons lie on their island; the open sea goes under shores and docks */}
       {geo.isArchipelago && <TilesLayer geo={geo} isSea isNight={isNight} />}
       {geo.coasts.map(({ path }) => (
@@ -603,7 +585,7 @@ const PipsLayer = memo(function PipsLayer({
 }) {
   const k = geo.hexSize / 64;
   return (
-    <svg viewBox={geo.viewBox} className="board-layer board-fx-pips" aria-hidden="true">
+    <svg viewBox={geo.viewBox} className="board-layer board-fx-pips" pointerEvents="none" aria-hidden="true">
       {geo.vertices
         .filter((v) => !settlements[v.id] && (!board.isArchipelago || isLandVertex(board, board.verticesById[v.id])))
         .map((v) => {
@@ -638,7 +620,7 @@ function GuideMarker({ geo, guide }: { readonly geo: BoardGeometry; readonly gui
     y = (edge.a.y + edge.b.y) / 2;
   }
   return (
-    <svg viewBox={geo.viewBox} className="board-layer board-fx-guide" aria-hidden="true">
+    <svg viewBox={geo.viewBox} className="board-layer board-fx-guide" pointerEvents="none" aria-hidden="true">
       <g transform={`translate(${x} ${y}) scale(${geo.hexSize / 64})`} data-guide-target={guide.id}>
         <circle r={guide.kind === 'hex' ? 46 : 24} className="guide-ring" />
         <g className="guide-arrow">
@@ -657,7 +639,6 @@ const HitLayer = memo(function HitLayer({
   legalHexKey,
   onOver,
   onOut,
-  onPick,
 }: {
   readonly geo: BoardGeometry;
   readonly legalVertexKey: string;
@@ -665,14 +646,13 @@ const HitLayer = memo(function HitLayer({
   readonly legalHexKey: string;
   readonly onOver: (event: React.PointerEvent<SVGGElement>) => void;
   readonly onOut: (event: React.PointerEvent<SVGGElement>) => void;
-  readonly onPick: (event: React.MouseEvent<SVGGElement>) => void;
 }) {
   const legalVertices = useMemo(() => new Set(legalVertexKey.split(KEY_SEPARATOR)), [legalVertexKey]);
   const legalEdges = useMemo(() => new Set(legalEdgeKey.split(KEY_SEPARATOR)), [legalEdgeKey]);
   const legalHexes = useMemo(() => new Set(legalHexKey.split(KEY_SEPARATOR)), [legalHexKey]);
   const k = geo.hexSize / 64;
   return (
-    <g className="board-hit-layer" onPointerOver={onOver} onPointerOut={onOut} onClick={onPick}>
+    <g className="board-hit-layer" onPointerOver={onOver} onPointerOut={onOut}>
       {geo.hexes.map((hex) => (
         <polygon
           key={hex.id}
@@ -718,6 +698,15 @@ const HitLayer = memo(function HitLayer({
 /* -------------------------------------------------------------------------- */
 /* Board                                                                      */
 /* -------------------------------------------------------------------------- */
+
+function readTarget(target: EventTarget | null): HitTarget | null {
+  const el = (target as Element | null)?.closest?.('[data-hit-kind]');
+  if (!el) return null;
+  const kind = el.getAttribute('data-hit-kind');
+  const id = el.getAttribute('data-hit-id');
+  if (!id || (kind !== 'hex' && kind !== 'edge' && kind !== 'vertex')) return null;
+  return { kind, id, isLegal: el.getAttribute('data-legal') === 'true' };
+}
 
 export function HexBoard({
   board,
@@ -821,20 +810,13 @@ export function HexBoard({
   const onSelectRef = useRef(onSelectElement);
   onSelectRef.current = onSelectElement;
 
-  const readTarget = (target: EventTarget | null): BoardSelection | null => {
-    const el = (target as Element | null)?.closest?.('[data-hit-kind]');
-    if (!el) return null;
-    const kind = el.getAttribute('data-hit-kind');
-    const id = el.getAttribute('data-hit-id');
-    if (!id || (kind !== 'hex' && kind !== 'edge' && kind !== 'vertex')) return null;
-    return { kind, id };
-  };
-
   const handleOver = useCallback((event: React.PointerEvent<SVGGElement>) => {
     const next = readTarget(event.target);
     if (!next) return;
-    setHovered((prev) => (prev?.kind === next.kind && prev.id === next.id ? prev : next));
-    onHoverRef.current?.(next);
+    setHovered((prev) =>
+      prev?.kind === next.kind && prev.id === next.id ? prev : { kind: next.kind, id: next.id },
+    );
+    onHoverRef.current?.({ kind: next.kind, id: next.id });
   }, []);
 
   const handleOut = useCallback((event: React.PointerEvent<SVGGElement>) => {
@@ -849,12 +831,21 @@ export function HexBoard({
     });
   }, []);
 
-  const handlePick = useCallback((event: React.MouseEvent<SVGGElement>) => {
-    const picked = readTarget(event.target);
-    if (!picked) return;
-    event.stopPropagation();
-    onSelectRef.current?.(picked);
-  }, []);
+  /** Spots under the last press and its release; see resolveClickTarget. */
+  const pressedRef = useRef<HitTarget | null>(null);
+  const releasedRef = useRef<HitTarget | null>(null);
+
+  /** Open sea selects nothing, which puts the armed piece away. */
+  const handlePick = (event: React.MouseEvent<SVGSVGElement>) => {
+    const picked = resolveClickTarget([
+      readTarget(event.target),
+      pressedRef.current,
+      releasedRef.current,
+    ]);
+    pressedRef.current = null;
+    releasedRef.current = null;
+    onSelectRef.current?.(picked && { kind: picked.kind, id: picked.id });
+  };
 
   /* ------------------------------- Pan & zoom ------------------------------- */
 
@@ -898,6 +889,8 @@ export function HexBoard({
   }, [applyZoom, enableNavigation]);
 
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    pressedRef.current = readTarget(event.target);
+    releasedRef.current = null;
     if (!enableNavigation) {
       return;
     }
@@ -955,8 +948,10 @@ export function HexBoard({
     if (gesture.mode === 'pan' && pointersRef.current.size === 1) {
       const dx = event.clientX - gesture.startX;
       const dy = event.clientY - gesture.startY;
-      if (!gesture.moved && Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
+      if (!gesture.moved && isDragGesture(dx, dy)) {
         gesture.moved = true;
+        // A mouse let go outside the board must still end the drag
+        if (event.pointerType === 'mouse') event.currentTarget.setPointerCapture(event.pointerId);
         suppressNextClickRef.current = true;
         setIsDragging(true);
       }
@@ -993,6 +988,7 @@ export function HexBoard({
   };
 
   const handlePointerEnd = (event: React.PointerEvent<HTMLDivElement>) => {
+    releasedRef.current = readTarget(event.target);
     pointersRef.current.delete(event.pointerId);
     if (pointersRef.current.size === 0) {
       gestureRef.current = { mode: 'idle' };
@@ -1202,6 +1198,7 @@ export function HexBoard({
       onPointerCancel={handlePointerEnd}
       onClickCapture={handleClickCapture}
     >
+      {enableNavigation && <ChartTable />}
       <div className="hex-board-tilt-plane">
         <div
           className="hex-board-transform-layer"
@@ -1224,7 +1221,7 @@ export function HexBoard({
               className="board-layer board-layer-main"
               role="img"
               aria-label={`Tablero del archipiélago con ${board.hexes.length} losetas, ${board.vertices.length} vértices, ${board.edges.length} aristas y ${board.ports.length} puertos`}
-              onClick={() => onSelectRef.current?.(null)}
+              onClick={handlePick}
             >
               <defs>
                 <BiomeDefs />
@@ -1333,20 +1330,6 @@ export function HexBoard({
                 ))}
               </g>
 
-              {hoverEdge && (
-                <line
-                  x1={hoverEdge.a.x}
-                  y1={hoverEdge.a.y}
-                  x2={hoverEdge.b.x}
-                  y2={hoverEdge.b.y}
-                  stroke="#fff3cf"
-                  strokeOpacity="0.55"
-                  strokeWidth={12 * k}
-                  strokeLinecap="round"
-                  pointerEvents="none"
-                />
-              )}
-
               {/* Legal vertex cores */}
               {pulseVertexIds.length > 0 && (
                 <g pointerEvents="none">
@@ -1380,18 +1363,6 @@ export function HexBoard({
                 ))}
               </g>
 
-              {hoverVertex && (
-                <circle
-                  cx={hoverVertex.x}
-                  cy={hoverVertex.y}
-                  r={13 * k}
-                  fill="rgba(255, 243, 207, 0.22)"
-                  stroke="#fff3cf"
-                  strokeWidth={1.6 * k}
-                  pointerEvents="none"
-                />
-              )}
-
               {/* Corsair */}
               {robberHex && (
                 <g key={robberHex.id} transform={`translate(${robberHex.cx} ${robberHex.cy - hexSize * 0.05})`}>
@@ -1412,7 +1383,6 @@ export function HexBoard({
                 legalHexKey={pulseHexes.map((h) => h.id).join(KEY_SEPARATOR)}
                 onOver={handleOver}
                 onOut={handleOut}
-                onPick={handlePick}
               />
             </svg>
 
@@ -1420,7 +1390,7 @@ export function HexBoard({
             {enableNavigation && <EmberLayers geo={geo} volcanoKey={volcanoKey} isFever={isVolcanicFever} />}
 
             {liftedFog && (
-              <svg key={`fog-${liftedFog.id}`} viewBox={geo.viewBox} className="board-layer board-fx-fog" aria-hidden="true">
+              <svg key={`fog-${liftedFog.id}`} viewBox={geo.viewBox} className="board-layer board-fx-fog" pointerEvents="none" aria-hidden="true">
                 {liftedFog.hexIds.map((id) => {
                   const hex = geo.hexById[id];
                   return hex ? (
@@ -1438,6 +1408,7 @@ export function HexBoard({
                 key={`dim-${highlightPulseKey}`}
                 viewBox={geo.viewBox}
                 className="board-layer board-fx-dim"
+                pointerEvents="none"
                 aria-hidden="true"
               >
                 {geo.hexes
@@ -1452,6 +1423,7 @@ export function HexBoard({
                 key={`glow-${highlightPulseKey}`}
                 viewBox={geo.viewBox}
                 className="board-layer board-fx-produce"
+                pointerEvents="none"
                 aria-hidden="true"
               >
                 <defs>
@@ -1489,7 +1461,7 @@ export function HexBoard({
 
             {/* Legal-target pulses (only provided during the local player's turn) */}
             {(pulseVertexIds.length > 0 || pulseEdges.length > 0 || pulseHexes.length > 0) && (
-              <svg viewBox={geo.viewBox} className="board-layer board-fx-pulse" aria-hidden="true">
+              <svg viewBox={geo.viewBox} className="board-layer board-fx-pulse" pointerEvents="none" aria-hidden="true">
                 {pulseHexes.map((hex) => {
                   const pts = pointsToString(
                     insetCorners(hex, TILE_INSET * 0.95).map((p) => ({ x: p.x + hex.cx, y: p.y + hex.cy })),
@@ -1542,12 +1514,50 @@ export function HexBoard({
               </svg>
             )}
 
+            {/* Spot under the pointer, above the pulses of every other */}
+            {(hoverEdge || hoverVertex) && (
+              <svg
+                viewBox={geo.viewBox}
+                className="board-layer board-fx-hover"
+                pointerEvents="none"
+                aria-hidden="true"
+                data-hover-target={currentHighlight?.id}
+              >
+                {hoverEdge && (
+                  <>
+                    {([[20, '#2a1a08', 0.7], [15, '#ffc83d', 1], [6, '#fffbe8', 1]] as const).map(
+                      ([width, color, opacity]) => (
+                        <line
+                          key={color}
+                          x1={hoverEdge.a.x}
+                          y1={hoverEdge.a.y}
+                          x2={hoverEdge.b.x}
+                          y2={hoverEdge.b.y}
+                          stroke={color}
+                          strokeOpacity={opacity}
+                          strokeWidth={width * k}
+                          strokeLinecap="round"
+                        />
+                      ),
+                    )}
+                  </>
+                )}
+                {hoverVertex && (
+                  <g transform={`translate(${hoverVertex.x} ${hoverVertex.y}) scale(${k})`}>
+                    <circle r="19" fill="rgba(255, 200, 61, 0.38)" stroke="#2a1a08" strokeOpacity="0.7" strokeWidth="7" />
+                    <circle r="19" fill="none" stroke="#ffc83d" strokeWidth="4" />
+                    <circle r="6" fill="#fffbe8" stroke="#3b2a10" strokeWidth="1.4" />
+                  </g>
+                )}
+              </svg>
+            )}
+
             {showPips && <PipsLayer geo={geo} board={board} settlements={settlements} />}
             {guide && <GuideMarker key={guide.id} geo={geo} guide={guide} />}
 
             {/* Ghost pieces sit above the pulses so the preview is never painted over */}
             {(idleGhostKey || effectiveGhost) && (
-              <svg viewBox={geo.viewBox} className="board-layer board-fx-ghost" aria-hidden="true">
+              <svg viewBox={geo.viewBox} className="board-layer board-fx-ghost" pointerEvents="none" aria-hidden="true">
                 {idleGhostKey && buildMode && ghostColor && (
                   <IdleGhosts geo={geo} idsKey={idleGhostKey} piece={buildMode} color={ghostColor} />
                 )}

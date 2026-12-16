@@ -189,7 +189,7 @@ export function PhaseBar({
 }
 
 /* -------------------------------------------------------------------------- */
-/* Compact log ticker: the two latest moves, opens the full log               */
+/* Log ticker: the latest moves, opens the full log. Small screens show two.   */
 /* -------------------------------------------------------------------------- */
 
 export function LogTicker({
@@ -199,7 +199,7 @@ export function LogTicker({
   readonly logs: readonly TurnLogEntry[];
   readonly onOpen: () => void;
 }) {
-  const latest = logs.slice(0, 2);
+  const latest = logs.slice(0, 6);
   if (latest.length === 0) return null;
   return (
     <button type="button" className="log-ticker" onClick={onOpen} aria-label="Abrir bitácora completa">

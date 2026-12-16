@@ -2,17 +2,21 @@
  * Procedural Web Audio synthesizer and safe haptic feedback engine.
  * Zero external audio assets required.
  *
- * Signal chain: every voice -> master GainNode (0.5) -> DynamicsCompressor
- * -> destination, so overlapping effects never clip. Sounds respect the
- * mute flag; haptics always fire (they are tactile feedback, not audio).
+ * Signal chain: every voice -> its channel (ambience or effects, each with its
+ * own volume) -> master GainNode (0.5) -> DynamicsCompressor -> destination, so
+ * overlapping effects never clip. Sounds respect the mute flag; haptics always
+ * fire (they are tactile feedback, not audio).
  */
 
 import { Capacitor } from '@capacitor/core';
 import { Haptics, ImpactStyle, NotificationType } from '@capacitor/haptics';
 import { getMusicNotes, STEP_SECONDS, STEPS_PER_BAR } from './adaptiveMusic.ts';
 import type { MusicNote, MusicTension } from './adaptiveMusic.ts';
+import { parseVolumes, volumeToGain } from './soundVolume.ts';
+import type { SoundChannel, SoundVolumes } from './soundVolume.ts';
 
 const MUTE_STORAGE_KEY = 'catan-audio-muted-v1';
+const VOLUME_STORAGE_KEY = 'catan-audio-volume-v1';
 const MASTER_VOLUME = 0.5;
 const NOISE_BUFFER_SEC = 0.8;
 
@@ -22,10 +26,11 @@ interface WebkitWindow {
 }
 
 let audioCtx: AudioContext | null = null;
-let masterGain: GainNode | null = null;
+let channels: Readonly<Record<SoundChannel, GainNode>> | null = null;
 let noiseBuffer: AudioBuffer | null = null;
 let nativeHaptics: boolean | null = null;
 let mutedState = readInitialMuted();
+let volumes = readInitialVolumes();
 
 function readInitialMuted(): boolean {
   try {
@@ -61,6 +66,34 @@ export function toggleSoundMuted(): boolean {
   const next = !mutedState;
   setSoundMuted(next);
   return next;
+}
+
+function readInitialVolumes(): SoundVolumes {
+  try {
+    return parseVolumes(
+      typeof window === 'undefined' ? null : window.localStorage.getItem(VOLUME_STORAGE_KEY),
+    );
+  } catch {
+    return parseVolumes(null);
+  }
+}
+
+/** From 0 to 1. */
+export function getSoundVolume(channel: SoundChannel): number {
+  return volumes[channel];
+}
+
+/** Heard at once, even in notes already playing, and remembered on this device. */
+export function setSoundVolume(channel: SoundChannel, volume: number): void {
+  volumes = { ...volumes, [channel]: volume };
+  if (channels && audioCtx) {
+    channels[channel].gain.setTargetAtTime(volumeToGain(volume), audioCtx.currentTime, 0.03);
+  }
+  try {
+    window.localStorage.setItem(VOLUME_STORAGE_KEY, JSON.stringify(volumes));
+  } catch {
+    // Ignore storage restriction
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -208,8 +241,15 @@ function getAudioContext(): AudioContext | null {
       master.connect(compressor);
       compressor.connect(ctx.destination);
 
+      const createChannel = (channel: SoundChannel): GainNode => {
+        const gain = ctx.createGain();
+        gain.gain.value = volumeToGain(volumes[channel]);
+        gain.connect(master);
+        return gain;
+      };
+
       audioCtx = ctx;
-      masterGain = master;
+      channels = { ambience: createChannel('ambience'), effects: createChannel('effects') };
     }
     if (audioCtx.state !== 'running') {
       void audioCtx.resume().catch(() => {});
@@ -220,9 +260,9 @@ function getAudioContext(): AudioContext | null {
   }
 }
 
-/** Master bus input; every voice connects here instead of ctx.destination. */
-function out(ctx: AudioContext): AudioNode {
-  return masterGain ?? ctx.destination;
+/** Channel input; every voice connects here instead of ctx.destination. */
+function out(ctx: AudioContext, channel: SoundChannel = 'effects'): AudioNode {
+  return channels?.[channel] ?? ctx.destination;
 }
 
 /** Disconnect a voice's nodes once its source has finished. */
@@ -258,11 +298,15 @@ function getNoiseBuffer(ctx: AudioContext): AudioBuffer {
 // Ocean ambience: two looped noise layers whose volume swells like surf
 // ---------------------------------------------------------------------------
 
-const AMBIENCE_VOLUME = 0.5;
+/** Far below the effects: a sea to play by, not to listen to. */
+const AMBIENCE_VOLUME = 0.125;
+/** Everything the sea says goes through here, which takes the hiss out of the foam. */
+const AMBIENCE_LOWPASS_HZ = 320;
 const AMBIENCE_BUFFER_SEC = 6;
 
 interface OceanAmbience {
   readonly gain: GainNode;
+  readonly softener: BiquadFilterNode;
   readonly sources: readonly AudioScheduledSourceNode[];
 }
 
@@ -324,10 +368,17 @@ function startOceanAmbience(): void {
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0, ctx.currentTime);
     gain.gain.linearRampToValueAtTime(AMBIENCE_VOLUME, ctx.currentTime + 2.5);
-    gain.connect(out(ctx));
+
+    const softener = ctx.createBiquadFilter();
+    softener.type = 'lowpass';
+    softener.frequency.value = AMBIENCE_LOWPASS_HZ;
+    softener.Q.value = 0.5;
+    gain.connect(softener);
+    softener.connect(out(ctx, 'ambience'));
 
     ambience = {
       gain,
+      softener,
       sources: [
         // Deep water
         ...createSurfLayer(ctx, buffer, gain, {
@@ -352,13 +403,16 @@ function startOceanAmbience(): void {
 
 function stopOceanAmbience(): void {
   if (!ambience || !audioCtx) return;
-  const { gain, sources } = ambience;
+  const { gain, softener, sources } = ambience;
   ambience = null;
   const now = audioCtx.currentTime;
   gain.gain.cancelScheduledValues(now);
   gain.gain.setTargetAtTime(0, now, 0.06);
   sources.forEach((source) => source.stop(now + 0.4));
-  sources[0].onended = () => gain.disconnect();
+  sources[0].onended = () => {
+    gain.disconnect();
+    softener.disconnect();
+  };
 }
 
 /**
@@ -402,7 +456,7 @@ interface NoiseOptions {
   readonly volume: number;
   readonly attackSec?: number;
   readonly durationSec: number;
-  /** The master bus unless told otherwise. */
+  /** The effects channel unless told otherwise. */
   readonly destination?: AudioNode;
 }
 
@@ -757,7 +811,7 @@ function advanceMusic(): void {
       musicBus = ctx.createGain();
       musicBus.gain.setValueAtTime(0, now);
       musicBus.gain.linearRampToValueAtTime(MUSIC_VOLUME, now + MUSIC_FADE_IN_SEC);
-      musicBus.connect(out(ctx));
+      musicBus.connect(out(ctx, 'ambience'));
       musicStep = 0;
       nextStepAt = now + 0.1;
     }

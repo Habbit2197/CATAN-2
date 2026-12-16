@@ -21,7 +21,7 @@ export const FoamLayer = memo(function FoamLayer({
   const width = size * (phase === 0 ? 0.3 : 0.4);
   const gap = size * (phase === 0 ? 0.19 : 0.31);
   return (
-    <svg viewBox={geo.viewBox} className={`board-layer board-layer-foam foam-phase-${phase}`} aria-hidden="true">
+    <svg viewBox={geo.viewBox} className={`board-layer board-layer-foam foam-phase-${phase}`} pointerEvents="none" aria-hidden="true">
       {geo.coasts.map((coast) => (
         <path
           key={coast.path}
@@ -61,6 +61,7 @@ export const EmberLayers = memo(function EmberLayers({
       key={phase}
       viewBox={geo.viewBox}
       className={`board-layer board-fx-embers ember-phase-${phase}`}
+      pointerEvents="none"
       aria-hidden="true"
     >
       {volcanoKey.split(' ').map((id) => {
@@ -147,7 +148,7 @@ export function WindowGlow({ hexSize }: { readonly hexSize: number }) {
 export const TorchLightLayer = memo(function TorchLightLayer({ geo }: { readonly geo: BoardGeometry }) {
   const scale = (geo.hexSize * TILE_INSET) / 50;
   return (
-    <svg viewBox={geo.viewBox} className="board-layer board-fx-torches" aria-hidden="true">
+    <svg viewBox={geo.viewBox} className="board-layer board-fx-torches" pointerEvents="none" aria-hidden="true">
       <defs>
         <radialGradient id="ob-torch-halo" cx="50%" cy="50%" r="50%">
           <stop offset="0%" stopColor="#ffe3a0" stopOpacity="0.7" />
