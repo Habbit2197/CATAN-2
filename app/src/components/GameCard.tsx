@@ -572,6 +572,7 @@ function CostArt({
 }
 
 function ManeuverBackArt({ uid }: { readonly uid: string }) {
+  const t = useT();
   return (
     <CardFrameSvg uid={uid}>
       <defs>
@@ -629,7 +630,7 @@ function ManeuverBackArt({ uid }: { readonly uid: string }) {
         fontWeight="800"
         letterSpacing="2.4"
       >
-        MANIOBRA
+        {t.gameCard.maneuver.toUpperCase()}
       </text>
     </CardFrameSvg>
   );

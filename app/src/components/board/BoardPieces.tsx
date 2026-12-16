@@ -3,6 +3,7 @@ import { getProbabilityPips, isRedNumber } from '../../core/hexMath.ts';
 import { ResourceIcon } from '../ResourceIcon.tsx';
 import { RESOURCE_META } from '../resourceMeta.ts';
 import type { EnclaveType } from '../../core/types.ts';
+import { useT } from '../../i18n/index.ts';
 import type { PortGeo } from './boardGeometry.ts';
 
 /**
@@ -131,6 +132,7 @@ export const PortDock = memo(function PortDock({
   readonly port: PortGeo;
   readonly hexSize: number;
 }) {
+  const t = useT();
   const k = hexSize / 64;
   const { a, b, bx, by, nx, ny } = port;
   const meta = port.resource ? RESOURCE_META[port.resource] : null;
@@ -234,7 +236,7 @@ export const PortDock = memo(function PortDock({
                 3:1
               </text>
               <text y={9.5 * k} textAnchor="middle" dominantBaseline="central" fill="#6b5a3e" fontSize={5.4 * k} fontWeight={700} letterSpacing={0.4 * k}>
-                CUALQUIERA
+                {t.trade.any.toUpperCase()}
               </text>
             </>
           )}

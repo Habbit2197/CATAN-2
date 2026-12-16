@@ -67,12 +67,14 @@ describe('dictionaries', () => {
       .flatMap((dir) => (readdirSync(new URL(dir, root), { recursive: true }) as string[]).map((file) => `${dir}/${file}`))
       .concat('App.tsx')
       .filter((file) => /\.tsx?$/.test(file) && !file.includes('.test.') && !raw.some((name) => file.endsWith(name)));
-    const allowed = /Aceptó|Sofía \(IA\)|Español/;
+    const allowed = /Aceptó|Sofía \(IA\)|Español|\bKharos\b/;
+    // Words between tags, or alone on their line
+    const loose = /\w>\s*[A-Za-z]{3,}[^<>={}()]*<\/|^\s+[A-Z][A-Za-z]{2,}( [A-Za-z]+)*$/;
     const found = files.flatMap((file) =>
       readFileSync(new URL(file, root), 'utf8')
         .replace(/\/\*[\s\S]*?\*\/|(^|\s)\/\/.*$/gm, '')
         .split('\n')
-        .filter((line) => /[áéíóúñÁÉÍÓÚÑ¿¡«]/.test(line) && !allowed.test(line))
+        .filter((line) => (/[áéíóúñÁÉÍÓÚÑ¿¡«]/.test(line) || loose.test(line)) && !allowed.test(line))
         .map((line) => `${file}: ${line.trim()}`),
     );
     expect(files.length).toBeGreaterThan(40);
