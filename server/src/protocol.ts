@@ -1,6 +1,7 @@
 import type { CaptainId } from '../../app/src/core/captains.ts';
 import type { GameOptions } from '../../app/src/core/gameOptions.ts';
 import type {
+  BotLevel,
   GameState,
   ResourceHand,
   ResourceType,
@@ -47,10 +48,17 @@ export type ClientGameAction =
       readonly offering: ResourceHand;
       readonly requesting: ResourceHand;
     }
-  | { readonly type: 'ACCEPT_PLAYER_TRADE' }
-  | { readonly type: 'REJECT_PLAYER_TRADE' }
+  /** `offerId` guards against answering an offer that was replaced meanwhile. */
+  | { readonly type: 'ACCEPT_PLAYER_TRADE'; readonly offerId?: string }
+  | { readonly type: 'REJECT_PLAYER_TRADE'; readonly offerId?: string }
+  | {
+      readonly type: 'CONFIRM_PLAYER_TRADE';
+      readonly withPlayerId: string;
+      readonly offerId?: string;
+    }
   | {
       readonly type: 'COUNTER_PLAYER_TRADE';
+      readonly offerId?: string;
       readonly offering: ResourceHand;
       readonly requesting: ResourceHand;
     }
@@ -64,8 +72,10 @@ export interface RoomPlayerInfo {
   readonly captainId: CaptainId;
   readonly connected: boolean;
   readonly isHost: boolean;
-  /** Guests confirm in the lobby; the host is always ready. */
+  /** Guests confirm in the lobby; the host and the bots are always ready. */
   readonly ready: boolean;
+  readonly isBot: boolean;
+  readonly botLevel?: BotLevel;
 }
 
 export interface RoomSnapshot {
@@ -75,6 +85,8 @@ export interface RoomSnapshot {
   readonly started: boolean;
   readonly options: GameOptions;
   readonly players: readonly RoomPlayerInfo[];
+  /** Time left when this snapshot was sent; null while no clock is running. */
+  readonly turnRemainingMs: number | null;
 }
 
 export interface SessionJoinPayload {

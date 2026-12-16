@@ -1,5 +1,5 @@
-import { MAP_MODES, VICTORY_TARGETS } from '../../core/gameOptions.ts';
-import type { GameOptions, VictoryTarget } from '../../core/gameOptions.ts';
+import { MAP_MODES, TURN_LIMITS, VICTORY_TARGETS } from '../../core/gameOptions.ts';
+import type { GameOptions, TurnLimit, VictoryTarget } from '../../core/gameOptions.ts';
 import type { MapMode } from '../../core/types.ts';
 import { playUiTap } from '../../utils/soundEffects.ts';
 
@@ -14,13 +14,21 @@ const MAP_LABELS: Readonly<Record<MapMode, { readonly title: string; readonly hi
   random: { title: 'Aleatorio', hint: 'Todo al azar' },
 };
 
-/** Victory target and map layout. Without `onChange` it is a read-only summary (guests). */
+const TURN_LIMIT_LABELS: Readonly<Record<TurnLimit, { readonly title: string; readonly hint: string }>> = {
+  0: { title: 'Sin límite', hint: 'Con calma' },
+  60: { title: '60 s', hint: 'Ágil' },
+  90: { title: '90 s', hint: 'Holgado' },
+};
+
+/** Victory target, map layout and, in online rooms, the turn clock. Without `onChange` it is a read-only summary (guests). */
 export function GameOptionsPicker({
   value,
   onChange,
+  withTurnLimit = false,
 }: {
   readonly value: GameOptions;
   readonly onChange?: (next: GameOptions) => void;
+  readonly withTurnLimit?: boolean;
 }) {
   const readOnly = onChange === undefined;
   const pick = (next: GameOptions) => {
@@ -66,6 +74,32 @@ export function GameOptionsPicker({
           </button>
         ))}
       </div>
+
+      {withTurnLimit && (
+        <>
+          <span className="trade-label" id="opt-clock-label">
+            Tiempo por turno
+          </span>
+          <div className="option-row" role="group" aria-labelledby="opt-clock-label">
+            {TURN_LIMITS.map((limit) => {
+              const isSelected = (value.turnLimitSeconds ?? 0) === limit;
+              return (
+                <button
+                  key={limit}
+                  type="button"
+                  className={`option-btn ${isSelected ? 'is-active' : ''}`}
+                  aria-pressed={isSelected}
+                  disabled={readOnly}
+                  onClick={() => pick({ ...value, turnLimitSeconds: limit })}
+                >
+                  <strong>{TURN_LIMIT_LABELS[limit].title}</strong>
+                  <small>{TURN_LIMIT_LABELS[limit].hint}</small>
+                </button>
+              );
+            })}
+          </div>
+        </>
+      )}
       {readOnly && <small className="options-note">El anfitrión elige las opciones.</small>}
     </div>
   );

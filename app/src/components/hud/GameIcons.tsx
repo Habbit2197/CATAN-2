@@ -20,6 +20,7 @@ export type GameIconName =
   | 'hourglass'
   | 'spark'
   | 'close'
+  | 'check'
   | 'back'
   | 'book'
   | 'helm'
@@ -45,6 +46,7 @@ const PATHS: Readonly<Record<GameIconName, string>> = {
   hourglass: 'M6 3h12 M6 21h12 M7 3c0 5 5 6 5 9s-5 4-5 9 M17 3c0 5-5 6-5 9s5 4 5 9',
   spark: 'M12 3v4 M12 17v4 M3 12h4 M17 12h4 M6 6l2.5 2.5 M15.5 15.5 18 18 M6 18l2.5-2.5 M15.5 8.5 18 6',
   close: 'M6 6l12 12 M18 6 6 18',
+  check: 'M4.5 12.5 10 18 19.5 6.5',
   back: 'M14.5 5 8 12l6.5 7',
   book: 'M12 6.5C9.5 4.8 6.5 4.5 3.5 5v13.5c3-.5 6-.2 8.5 1.5 2.5-1.7 5.5-2 8.5-1.5V5c-3-.5-6-.2-8.5 1.5Z M12 6.5V20',
   helm: 'M12 18a6 6 0 1 0 0-12 6 6 0 0 0 0 12Z M12 13.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Z M12 2.5v8 M12 13.5v8 M2.5 12h8 M13.5 12h8 M5.3 5.3l5.6 5.6 M13.1 13.1l5.6 5.6 M18.7 5.3l-5.6 5.6 M10.9 13.1l-5.6 5.6',
@@ -83,9 +85,9 @@ export function GameIcon({
 /** Picks an icon for a log line from its wording (engine logs are Spanish prose). */
 export function getLogIcon(message: string): GameIconName {
   const m = message.toLowerCase();
+  if (m.startsWith('tiró')) return 'dice';
   if (m.includes('descart')) return 'discard';
   if (m.includes('robó') || m.includes('corsario') || m.includes('vigía')) return 'corsair';
-  if (m.includes('tiró')) return 'dice';
   if (m.includes('reclama') || m.includes('título') || m.includes('gana la partida')) return 'trophy';
   if (m.includes('ciudadela')) return 'citadel';
   if (m.includes('puerto')) return 'port';

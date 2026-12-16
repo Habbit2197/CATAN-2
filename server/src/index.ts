@@ -4,12 +4,14 @@ import express from 'express';
 import { Server } from 'socket.io';
 import type { CaptainId } from '../../app/src/core/captains.ts';
 import type { GameOptions } from '../../app/src/core/gameOptions.ts';
+import type { BotLevel } from '../../app/src/core/types.ts';
 import type {
   ClientGameAction,
   RoomCallbackResult,
   SessionJoinPayload,
 } from './protocol.ts';
 import { RoomManager } from './roomManager.ts';
+import type { GameUpdate } from './roomManager.ts';
 
 const PORT = Number(process.env.PORT ?? 3001);
 
@@ -30,6 +32,41 @@ const io = new Server(httpServer, {
 });
 
 const roomManager = new RoomManager();
+
+/** One pending timer per room: the next bot move or the end of the turn clock. */
+const automationTimers = new Map<string, NodeJS.Timeout>();
+
+function broadcastGame({ snapshot, stateBySocketId }: GameUpdate): void {
+  io.to(snapshot.code).emit('roomUpdated', snapshot);
+  for (const [targetSocketId, filteredState] of stateBySocketId) {
+    io.to(targetSocketId).emit('gameState', filteredState);
+  }
+}
+
+/** Call after anything that can change what the room is waiting for. */
+function scheduleAutomation(roomCode: string): void {
+  clearTimeout(automationTimers.get(roomCode));
+  automationTimers.delete(roomCode);
+  const delay = roomManager.getAutomationDelay(roomCode);
+  if (delay === null) {
+    return;
+  }
+  const timer = setTimeout(() => {
+    automationTimers.delete(roomCode);
+    try {
+      const update = roomManager.runAutomation(roomCode);
+      if (update) {
+        broadcastGame(update);
+      }
+    } catch (err) {
+      // Not rescheduled, so that a broken room cannot spin
+      console.error(`Automation failed in room ${roomCode}:`, err);
+      return;
+    }
+    scheduleAutomation(roomCode);
+  }, delay + 5);
+  automationTimers.set(roomCode, timer);
+}
 
 io.on('connection', (socket) => {
   socket.on(
@@ -145,6 +182,60 @@ io.on('connection', (socket) => {
   );
 
   socket.on(
+    'addBot',
+    (
+      payload: { readonly botLevel: BotLevel },
+      ack?: (res: RoomCallbackResult) => void,
+    ) => {
+      try {
+        const binding = roomManager.getSocketBinding(socket.id);
+        if (!binding) {
+          throw new Error('No perteneces a ninguna sala.');
+        }
+        const snapshot = roomManager.addBot(
+          binding.roomCode,
+          binding.playerId,
+          payload.botLevel,
+        );
+        io.to(snapshot.code).emit('roomUpdated', snapshot);
+        ack?.({ ok: true, data: snapshot });
+      } catch (err) {
+        ack?.({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Error al añadir la IA.',
+        });
+      }
+    },
+  );
+
+  socket.on(
+    'removeSeat',
+    (
+      payload: { readonly playerId: string },
+      ack?: (res: RoomCallbackResult) => void,
+    ) => {
+      try {
+        const binding = roomManager.getSocketBinding(socket.id);
+        if (!binding) {
+          throw new Error('No perteneces a ninguna sala.');
+        }
+        const snapshot = roomManager.removeSeat(
+          binding.roomCode,
+          binding.playerId,
+          payload.playerId,
+        );
+        io.to(snapshot.code).emit('roomUpdated', snapshot);
+        ack?.({ ok: true, data: snapshot });
+      } catch (err) {
+        ack?.({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Error al liberar el puesto.',
+        });
+      }
+    },
+  );
+
+  socket.on(
     'joinRoom',
     (
       payload: {
@@ -165,6 +256,7 @@ io.on('connection', (socket) => {
         io.to(result.room.code).emit('roomUpdated', result.room);
         if (result.gameState) {
           socket.emit('gameState', result.gameState);
+          scheduleAutomation(result.room.code);
         }
         ack?.({ ok: true, data: result });
       } catch (err) {
@@ -184,14 +276,8 @@ io.on('connection', (socket) => {
         if (!binding) {
           throw new Error('No perteneces a ninguna sala.');
         }
-        const { snapshot, stateBySocketId } = roomManager.startGame(
-          binding.roomCode,
-          binding.playerId,
-        );
-        io.to(snapshot.code).emit('roomUpdated', snapshot);
-        for (const [targetSocketId, filteredState] of stateBySocketId) {
-          io.to(targetSocketId).emit('gameState', filteredState);
-        }
+        broadcastGame(roomManager.startGame(binding.roomCode, binding.playerId));
+        scheduleAutomation(binding.roomCode);
         ack?.({ ok: true, data: { started: true } });
       } catch (err) {
         ack?.({
@@ -213,15 +299,10 @@ io.on('connection', (socket) => {
         if (!binding) {
           throw new Error('Sesión no vinculada a ninguna sala.');
         }
-        const { snapshot, stateBySocketId } = roomManager.handlePlayerAction(
-          binding.roomCode,
-          binding.playerId,
-          action,
+        broadcastGame(
+          roomManager.handlePlayerAction(binding.roomCode, binding.playerId, action),
         );
-        io.to(snapshot.code).emit('roomUpdated', snapshot);
-        for (const [targetSocketId, filteredState] of stateBySocketId) {
-          io.to(targetSocketId).emit('gameState', filteredState);
-        }
+        scheduleAutomation(binding.roomCode);
         ack?.({ ok: true, data: { accepted: true } });
       } catch (err) {
         const message =
@@ -241,6 +322,7 @@ io.on('connection', (socket) => {
     const snapshot = roomManager.leaveRoom(socket.id);
     if (snapshot) {
       io.to(snapshot.code).emit('roomUpdated', snapshot);
+      scheduleAutomation(snapshot.code);
     }
   });
 
@@ -248,6 +330,7 @@ io.on('connection', (socket) => {
     const snapshot = roomManager.disconnectSocket(socket.id);
     if (snapshot) {
       io.to(snapshot.code).emit('roomUpdated', snapshot);
+      scheduleAutomation(snapshot.code);
     }
   });
 });

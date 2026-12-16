@@ -189,25 +189,8 @@ export function PhaseBar({
 }
 
 /* -------------------------------------------------------------------------- */
-/* Compact log ticker + log rows with icons                                   */
+/* Compact log ticker: the two latest moves, opens the full log               */
 /* -------------------------------------------------------------------------- */
-
-export function LogRow({ entry }: { readonly entry: TurnLogEntry }) {
-  return (
-    <li className="turn-log-item">
-      <span className="log-icon" style={{ color: entry.playerColor }}>
-        <GameIcon name={getLogIcon(entry.message)} size={15} />
-      </span>
-      <div className="log-body">
-        <div className="log-meta">
-          <strong>{entry.playerName}</strong>
-          <span>Turno {entry.turn}</span>
-        </div>
-        <p>{entry.message}</p>
-      </div>
-    </li>
-  );
-}
 
 export function LogTicker({
   logs,

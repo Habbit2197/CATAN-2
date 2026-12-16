@@ -4,7 +4,7 @@ import type { Socket } from 'socket.io-client';
 import type { CaptainId } from '../core/captains.ts';
 import { DEFAULT_GAME_OPTIONS } from '../core/gameOptions.ts';
 import type { GameOptions } from '../core/gameOptions.ts';
-import type { GameState, ResourceHand, ResourceType } from '../core/types.ts';
+import type { BotLevel, GameState, ResourceHand, ResourceType } from '../core/types.ts';
 
 export type MultiplayerGameAction =
   | { readonly type: 'place_setup_settlement'; readonly vertexId: string }
@@ -47,10 +47,17 @@ export type MultiplayerGameAction =
       readonly offering: ResourceHand;
       readonly requesting: ResourceHand;
     }
-  | { readonly type: 'ACCEPT_PLAYER_TRADE' }
-  | { readonly type: 'REJECT_PLAYER_TRADE' }
+  /** `offerId` guards against answering an offer that was replaced meanwhile. */
+  | { readonly type: 'ACCEPT_PLAYER_TRADE'; readonly offerId?: string }
+  | { readonly type: 'REJECT_PLAYER_TRADE'; readonly offerId?: string }
+  | {
+      readonly type: 'CONFIRM_PLAYER_TRADE';
+      readonly withPlayerId: string;
+      readonly offerId?: string;
+    }
   | {
       readonly type: 'COUNTER_PLAYER_TRADE';
+      readonly offerId?: string;
       readonly offering: ResourceHand;
       readonly requesting: ResourceHand;
     }
@@ -66,6 +73,8 @@ export interface OnlineRoomPlayer {
   readonly isHost: boolean;
   /** Absent on servers deployed before the ready check existed. */
   readonly ready?: boolean;
+  readonly isBot?: boolean;
+  readonly botLevel?: BotLevel;
 }
 
 export interface OnlineRoomSnapshot {
@@ -76,6 +85,8 @@ export interface OnlineRoomSnapshot {
   /** Absent when talking to a server deployed before lobby options existed. */
   readonly options?: GameOptions;
   readonly players: readonly OnlineRoomPlayer[];
+  /** Time left when the snapshot was sent; null or absent while no clock is running. */
+  readonly turnRemainingMs?: number | null;
 }
 
 interface SessionJoinResponse {
@@ -167,7 +178,9 @@ export function useMultiplayerGame(serverUrl?: string) {
   const seatRef = useRef<StoredSession | null>(null);
   const [status, setStatus] = useState<ConnectionStatus>('idle');
   const [isResuming, setIsResuming] = useState(() => readStoredSession() !== null);
-  const [room, setRoom] = useState<OnlineRoomSnapshot | null>(null);
+  const [room, setRoomSnapshot] = useState<OnlineRoomSnapshot | null>(null);
+  /** End of the running turn clock in this device's time; null without a clock. */
+  const [turnDeadlineAt, setTurnDeadlineAt] = useState<number | null>(null);
   const [playerId, setPlayerId] = useState<string | null>(null);
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [gameState, setGameState] = useState<GameState | null>(null);
@@ -175,6 +188,12 @@ export function useMultiplayerGame(serverUrl?: string) {
   const [savedSession, setSavedSession] = useState<StoredSession | null>(() =>
     readStoredSession(),
   );
+
+  const setRoom = useCallback((snapshot: OnlineRoomSnapshot | null) => {
+    setRoomSnapshot(snapshot);
+    const remaining = snapshot?.turnRemainingMs ?? null;
+    setTurnDeadlineAt(remaining === null ? null : Date.now() + remaining);
+  }, []);
 
   const enterRoom = useCallback((data: SessionJoinResponse, playerName: string) => {
     const seat: StoredSession = {
@@ -191,7 +210,7 @@ export function useMultiplayerGame(serverUrl?: string) {
     setSessionToken(data.sessionToken);
     setGameState(data.gameState);
     setIsResuming(false);
-  }, []);
+  }, [setRoom]);
 
   const forgetRoom = useCallback(() => {
     seatRef.current = null;
@@ -202,7 +221,7 @@ export function useMultiplayerGame(serverUrl?: string) {
     setSessionToken(null);
     setGameState(null);
     setIsResuming(false);
-  }, []);
+  }, [setRoom]);
 
   /** Claims the current seat with its token, after a page reload or a dropped link. */
   const claimSeat = useCallback(
@@ -302,7 +321,7 @@ export function useMultiplayerGame(serverUrl?: string) {
     socket.on('actionError', (message: string) => setError(message));
 
     return promise;
-  }, [claimSeat, disconnect, resolvedUrl]);
+  }, [claimSeat, disconnect, resolvedUrl, setRoom]);
 
   /** Emits an acknowledged event; failures reach the player through `error`. */
   const request = useCallback(
@@ -396,7 +415,7 @@ export function useMultiplayerGame(serverUrl?: string) {
         ),
       );
     },
-    [request],
+    [request, setRoom],
   );
 
   const updateRoomOptions = useCallback(
@@ -409,7 +428,7 @@ export function useMultiplayerGame(serverUrl?: string) {
         ),
       );
     },
-    [request],
+    [request, setRoom],
   );
 
   const setReady = useCallback(
@@ -418,7 +437,30 @@ export function useMultiplayerGame(serverUrl?: string) {
         await request<OnlineRoomSnapshot>('setReady', { ready }, 'No se pudo confirmar.'),
       );
     },
-    [request],
+    [request, setRoom],
+  );
+
+  const addBot = useCallback(
+    async (botLevel: BotLevel) => {
+      setRoom(
+        await request<OnlineRoomSnapshot>('addBot', { botLevel }, 'No se pudo añadir la IA.'),
+      );
+    },
+    [request, setRoom],
+  );
+
+  /** Host only: frees the seat of a bot or of a guest who lost the connection. */
+  const removeSeat = useCallback(
+    async (seatPlayerId: string) => {
+      setRoom(
+        await request<OnlineRoomSnapshot>(
+          'removeSeat',
+          { playerId: seatPlayerId },
+          'No se pudo liberar el puesto.',
+        ),
+      );
+    },
+    [request, setRoom],
   );
 
   const startGame = useCallback(async () => {
@@ -464,6 +506,7 @@ export function useMultiplayerGame(serverUrl?: string) {
     connect: ensureSocket,
     disconnect,
     room,
+    turnDeadlineAt,
     playerId,
     sessionToken,
     gameState,
@@ -474,6 +517,8 @@ export function useMultiplayerGame(serverUrl?: string) {
     selectCaptain,
     updateRoomOptions,
     setReady,
+    addBot,
+    removeSeat,
     resumeSavedSession,
     startGame,
     sendAction,

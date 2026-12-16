@@ -116,6 +116,11 @@ export type PlayerTradeAction =
       readonly playerId: string;
     }
   | {
+      readonly type: 'CONFIRM_PLAYER_TRADE';
+      readonly playerId: string;
+      readonly withPlayerId: string;
+    }
+  | {
       readonly type: 'COUNTER_PLAYER_TRADE';
       readonly playerId: string;
       readonly offering: ResourceHand;
@@ -127,6 +132,7 @@ export const TRADE_ACTION_TYPES = {
   ACCEPT: 'ACCEPT_PLAYER_TRADE',
   REJECT: 'REJECT_PLAYER_TRADE',
   COUNTER: 'COUNTER_PLAYER_TRADE',
+  CONFIRM: 'CONFIRM_PLAYER_TRADE',
 } as const;
 
 export function createEmptyHand(): ResourceHand {
@@ -798,6 +804,7 @@ export function createGameState(
       maneuversPlayed: 0,
       tideTradesMade: 0,
       playerTradesMade: 0,
+      portTradesMade: 0,
     },
   }));
 
@@ -1997,6 +2004,7 @@ export function tradeWithBank(
     );
   }
 
+  const usedPort = ratio < (active.captainId === 'merchant' ? 3 : BANK_TRADE_RATIO);
   const nextPlayers = updatePlayer(state.players, active.id, (player) => ({
     ...player,
     resources: addResource(
@@ -2007,6 +2015,7 @@ export function tradeWithBank(
     stats: {
       ...player.stats,
       tradesMade: player.stats.tradesMade + 1,
+      portTradesMade: (player.stats.portTradesMade ?? 0) + (usedPort ? 1 : 0),
     },
   }));
 
@@ -2080,6 +2089,15 @@ function validateTradeHands(
     throw new Error('Debes pedir al menos 1 recurso.');
   }
   for (const res of RESOURCE_TYPES) {
+    // Hands arrive from the network: a negative amount would create cards.
+    if (
+      !Number.isInteger(offering[res]) ||
+      !Number.isInteger(requesting[res]) ||
+      offering[res] < 0 ||
+      requesting[res] < 0
+    ) {
+      throw new Error('Cantidad de intercambio inválida.');
+    }
     if (offering[res] > 0 && requesting[res] > 0) {
       throw new Error('No puedes ofrecer y pedir el mismo recurso simultáneamente.');
     }
@@ -2228,6 +2246,52 @@ export function acceptPlayerTrade(
   };
 }
 
+/**
+ * A rival agrees to the active offer. An offer open to the whole table only records the
+ * rival as willing, so the proposer can choose a partner with `confirmPlayerTrade`.
+ * Targeted offers and counteroffers already have a single partner and close at once.
+ */
+export function agreeToPlayerTrade(
+  state: GameState,
+  responderId: string,
+): GameState {
+  const offer = state.activeTradeOffer;
+  if (!offer || offer.toPlayerId !== null) {
+    return acceptPlayerTrade(state, responderId);
+  }
+  const accepted = offer.acceptedByPlayerIds ?? [];
+  if (accepted.includes(responderId)) {
+    return state;
+  }
+  // Same checks as closing the deal; the resulting exchange is discarded.
+  acceptPlayerTrade(state, responderId);
+  const responder = state.players.find((p) => p.id === responderId)!;
+  return {
+    ...state,
+    activeTradeOffer: { ...offer, acceptedByPlayerIds: [...accepted, responderId] },
+    ...appendLog(state, responder, 'Está dispuesto a cerrar el intercambio.'),
+  };
+}
+
+/** The proposer closes an open offer with one of the rivals who agreed to it. */
+export function confirmPlayerTrade(
+  state: GameState,
+  proposerId: string,
+  partnerId: string,
+): GameState {
+  const offer = state.activeTradeOffer;
+  if (!offer) {
+    throw new Error('No hay ninguna oferta de intercambio activa.');
+  }
+  if (offer.fromPlayerId !== proposerId) {
+    throw new Error('Solo quien propuso la oferta puede cerrar el trato.');
+  }
+  if (!offer.acceptedByPlayerIds?.includes(partnerId)) {
+    throw new Error('Ese jugador no ha aceptado la oferta.');
+  }
+  return acceptPlayerTrade(state, partnerId);
+}
+
 export function rejectPlayerTrade(
   state: GameState,
   responderId: string,
@@ -2283,7 +2347,13 @@ export function rejectPlayerTrade(
     ...state,
     activeTradeOffer: allRejected
       ? null
-      : { ...offer, rejectedByPlayerIds: nextRejected },
+      : {
+          ...offer,
+          rejectedByPlayerIds: nextRejected,
+          ...(offer.acceptedByPlayerIds
+            ? { acceptedByPlayerIds: offer.acceptedByPlayerIds.filter((id) => id !== responderId) }
+            : {}),
+        },
     ...logUpdate,
   };
 }
@@ -2303,6 +2373,10 @@ export function counterPlayerTrade(
   }
   if (prevOffer.toPlayerId !== null && prevOffer.toPlayerId !== counterPlayerId) {
     throw new Error('Solo el destinatario puede contraofertar esta oferta.');
+  }
+  // A counteroffer replaces the offer, which would discard the deals already agreed.
+  if (prevOffer.acceptedByPlayerIds?.length) {
+    throw new Error('Ya hay quien acepta esta oferta: acéptala o recházala.');
   }
 
   const counterPlayer = state.players.find((p) => p.id === counterPlayerId);
@@ -2357,6 +2431,8 @@ export function applyPlayerTradeAction(
       return acceptPlayerTrade(state, action.playerId);
     case TRADE_ACTION_TYPES.REJECT:
       return rejectPlayerTrade(state, action.playerId);
+    case TRADE_ACTION_TYPES.CONFIRM:
+      return confirmPlayerTrade(state, action.playerId, action.withPlayerId);
     case TRADE_ACTION_TYPES.COUNTER:
       return counterPlayerTrade(
         state,

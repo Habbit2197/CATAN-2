@@ -1,5 +1,6 @@
 import {
   acceptPlayerTrade,
+  agreeToPlayerTrade,
   buildCity,
   buildRoad,
   buildSettlement,
@@ -879,7 +880,10 @@ export function getNextPendingBotTradeResponder(
     if (offer.toPlayerId !== null && offer.toPlayerId !== player.id) {
       continue;
     }
-    if (offer.rejectedByPlayerIds.includes(player.id)) {
+    if (
+      offer.rejectedByPlayerIds.includes(player.id) ||
+      offer.acceptedByPlayerIds?.includes(player.id)
+    ) {
       continue;
     }
     return player;
@@ -902,6 +906,33 @@ export function respondBotToTradeOffer(
       decision.offering,
       decision.requesting,
     );
+  }
+  return rejectPlayerTrade(state, botId);
+}
+
+/**
+ * Online variant: the proposer closes open offers, and a bot never replaces an offer
+ * that other navigators are still considering with its own counteroffer.
+ */
+export function respondBotToRoomTradeOffer(
+  state: GameState,
+  botId: string,
+): GameState {
+  const offer = state.activeTradeOffer;
+  const decision = decideBotTradeResponse(state, botId);
+  if (decision.type === 'accept') {
+    return agreeToPlayerTrade(state, botId);
+  }
+  const isLastToAnswer =
+    offer?.toPlayerId != null ||
+    state.players.every(
+      (p) =>
+        p.id === botId ||
+        p.id === offer?.fromPlayerId ||
+        offer?.rejectedByPlayerIds.includes(p.id),
+    );
+  if (decision.type === 'counter' && isLastToAnswer) {
+    return counterPlayerTrade(state, botId, decision.offering, decision.requesting);
   }
   return rejectPlayerTrade(state, botId);
 }

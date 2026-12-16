@@ -20,7 +20,7 @@ import {
 } from './board/boardGeometry.ts';
 import type { BoardGeometry, HexGeo } from './board/boardGeometry.ts';
 import { ResourceFloats } from './board/ResourceFloats.tsx';
-import type { ResourceFloatItem } from './board/ResourceFloats.tsx';
+import type { ResourceFlightItem, ResourceFloatItem } from './board/ResourceFloats.tsx';
 
 export type BoardSelection =
   | { readonly kind: 'hex'; readonly id: string }
@@ -43,6 +43,9 @@ export interface GhostPiece {
   readonly piece: Exclude<BuildMode, null>;
   readonly color: string;
 }
+
+/** Resources leave the hexes once the dice have settled. */
+const PRODUCTION_DELAY_MS = 520;
 
 export interface HexBoardProps {
   readonly board: GameBoard;
@@ -554,6 +557,7 @@ export function HexBoard({
   const [transform, setTransform] = useState<ViewportTransform>({ x: 0, y: 0, scale: 1 });
   const [isDragging, setIsDragging] = useState(false);
   const [floats, setFloats] = useState<readonly ResourceFloatItem[]>([]);
+  const [flights, setFlights] = useState<readonly ResourceFlightItem[]>([]);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const mainSvgRef = useRef<SVGSVGElement | null>(null);
@@ -830,6 +834,7 @@ export function HexBoard({
     lastPulseRef.current = highlightPulseKey;
     const latest = latestForFloatsRef.current;
     const gains = new Map<string, ResourceFloatItem>();
+    const tokens: ResourceFlightItem[] = [];
     for (const hexId of latest.highlightedHexIds) {
       const hex = latest.board.hexesById[hexId];
       if (!hex || hex.terrain === 'desert') continue;
@@ -838,27 +843,42 @@ export function HexBoard({
         if (!building) continue;
         const key = `${vertexId}:${hex.terrain}`;
         const prev = gains.get(key);
-        const amount = (prev?.amount ?? 0) + (building.isCity ? 2 : 1);
+        const produced = building.isCity ? 2 : 1;
+        const amount = (prev?.amount ?? 0) + produced;
+        for (let n = 0; building.ownerId && n < produced; n++) {
+          tokens.push({
+            id: `${highlightPulseKey}:${tokens.length}`,
+            hexId,
+            resource: hex.terrain,
+            color: building.color,
+            ownerId: building.ownerId,
+            toHand: building.ownerId === latest.viewerPlayerId,
+            delayMs: PRODUCTION_DELAY_MS + tokens.length * 80,
+          });
+        }
         gains.set(key, {
           id: `${highlightPulseKey}:${key}`,
           vertexId,
           resource: hex.terrain,
           amount,
           color: building.color,
-          toHud: Boolean(latest.viewerPlayerId && building.ownerId === latest.viewerPlayerId),
           delayMs: 0,
         });
       }
     }
     const items = Array.from(gains.values()).map((item, idx) => ({
       ...item,
-      delayMs: 380 + idx * 110,
+      delayMs: PRODUCTION_DELAY_MS + idx * 110,
     }));
     setFloats(items);
+    setFlights(tokens);
   }, [highlightPulseKey]);
 
   const handleFloatDone = useCallback((id: string) => {
     setFloats((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+  const handleFlightDone = useCallback((id: string) => {
+    setFlights((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
   /* ------------------------------ Dynamic pieces ---------------------------- */
@@ -1238,7 +1258,13 @@ export function HexBoard({
         </div>
       </div>
 
-      <ResourceFloats items={floats} anchorRef={mainSvgRef} onDone={handleFloatDone} />
+      <ResourceFloats
+        items={floats}
+        flights={flights}
+        anchorRef={mainSvgRef}
+        onDone={handleFloatDone}
+        onFlightDone={handleFlightDone}
+      />
 
       {enableNavigation && (
         <div className="board-zoom-controls" aria-label="Controles de zoom del tablero">

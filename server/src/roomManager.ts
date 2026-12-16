@@ -1,12 +1,23 @@
 import { randomUUID } from 'node:crypto';
+import {
+  BOT_LEVELS,
+  decideBotAction,
+  executeBotAction,
+  getNextPendingBotDiscarder,
+  getNextPendingBotTradeResponder,
+  respondBotDiscard,
+  respondBotToRoomTradeOffer,
+  stepBot,
+} from '../../app/src/core/botPlayer.ts';
 import { CAPTAIN_ORDER, CAPTAINS } from '../../app/src/core/captains.ts';
 import type { CaptainId } from '../../app/src/core/captains.ts';
 import {
-  acceptPlayerTrade,
+  agreeToPlayerTrade,
   buildCity,
   buildRoad,
   buildSettlement,
   buyManeuverCard,
+  confirmPlayerTrade,
   counterPlayerTrade,
   createGameState,
   DEFAULT_PLAYER_PRESETS,
@@ -14,6 +25,7 @@ import {
   endTurn,
   filterStateForPlayer,
   getActivePlayer,
+  getPendingDiscards,
   moveRobber,
   placeSetupRoad,
   placeSetupSettlement,
@@ -32,7 +44,7 @@ import {
 } from '../../app/src/core/gameOptions.ts';
 import type { GameOptions } from '../../app/src/core/gameOptions.ts';
 import { generateBoard } from '../../app/src/core/hexMath.ts';
-import type { GameState, PlayerConfig } from '../../app/src/core/types.ts';
+import type { BotLevel, GameState, PlayerConfig } from '../../app/src/core/types.ts';
 import type {
   ClientGameAction,
   RoomPlayerInfo,
@@ -49,6 +61,8 @@ interface InternalRoomPlayer {
   socketId: string | null;
   connected: boolean;
   ready: boolean;
+  /** Set for seats played by the server. */
+  readonly botLevel: BotLevel | null;
 }
 
 interface InternalRoom {
@@ -58,9 +72,107 @@ interface InternalRoom {
   readonly players: InternalRoomPlayer[];
   options: GameOptions;
   gameState: GameState | null;
+  /** When the server plays the next bot move; null when no bot has anything to do. */
+  botDueAt: number | null;
+  /** When the current wait for a person expires; null without a running clock. */
+  deadlineAt: number | null;
+  /** What `deadlineAt` is timing, so that acting does not refill the clock. */
+  clockKey: string | null;
 }
 
+/** A new public state to broadcast. */
+export interface GameUpdate {
+  readonly snapshot: RoomSnapshot;
+  readonly stateBySocketId: ReadonlyMap<string, GameState>;
+}
+
+/** Pauses that let people follow what the bots do. */
+const BOT_STEP_MS = 1100;
+/** The clients animate the dice before showing what they produced. */
+const BOT_AFTER_ROLL_MS = 2000;
+/** Time left for the rest of the turn after the server played an overdue step. */
+const GRACE_MS = 15_000;
+
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+
+function hasConnectedPerson(room: InternalRoom): boolean {
+  return room.players.some((p) => p.botLevel === null && p.connected);
+}
+
+/** First free seat: someone may have left the lobby before this player arrived. */
+function findFreeSeat(room: InternalRoom): number {
+  return DEFAULT_PLAYER_PRESETS.findIndex(
+    (_, index) => !room.players.some((p) => p.id === `p${index + 1}`),
+  );
+}
+
+function isBotPending(state: GameState): boolean {
+  if (state.phase === 'GAME_OVER') {
+    return false;
+  }
+  if (getNextPendingBotDiscarder(state) || getNextPendingBotTradeResponder(state)) {
+    return true;
+  }
+  return (
+    getActivePlayer(state).isBot &&
+    state.activeTradeOffer === null &&
+    Object.keys(getPendingDiscards(state)).length === 0
+  );
+}
+
+function playBotStep(state: GameState, rng: () => number): GameState {
+  const discarder = getNextPendingBotDiscarder(state);
+  if (discarder) {
+    return respondBotDiscard(state, discarder.id);
+  }
+  const responder = getNextPendingBotTradeResponder(state);
+  if (responder) {
+    try {
+      return respondBotToRoomTradeOffer(state, responder.id);
+    } catch {
+      // The proposer may have spent the offered cards in the meantime
+      return rejectPlayerTrade(state, responder.id);
+    }
+  }
+  return stepBot(state, rng);
+}
+
+/**
+ * Identifies what the table is waiting for a person to do; null when it is not.
+ * Discards after a 7 are timed apart from the turn, which starts afresh after them.
+ */
+function getClockKey(state: GameState): string | null {
+  if (state.phase === 'GAME_OVER') {
+    return null;
+  }
+  const pending = getPendingDiscards(state);
+  if (state.players.some((p) => !p.isBot && pending[p.id] !== undefined)) {
+    return `discard:${state.turnSequence}`;
+  }
+  if (getActivePlayer(state).isBot) {
+    return null;
+  }
+  return state.phase === 'SETUP_ROUND_1' || state.phase === 'SETUP_ROUND_2'
+    ? `${state.phase}:${state.activePlayerIndex}`
+    : `turn:${state.turnSequence}`;
+}
+
+/** The smallest step that unblocks the table when time runs out. */
+function playOverdueStep(state: GameState, rng: () => number): GameState {
+  const pendingIds = Object.keys(getPendingDiscards(state));
+  if (state.phase === 'MOVE_ROBBER' && pendingIds.length > 0) {
+    return pendingIds.reduce((current, id) => respondBotDiscard(current, id), state);
+  }
+  if (state.phase === 'ROLL_DICE') {
+    return rollDice(state, rng);
+  }
+  if (state.phase === 'MAIN_ACTION') {
+    return endTurn(state);
+  }
+  // Opening placements and the corsair have no neutral choice: take the bot's one.
+  const action = decideBotAction(state, rng);
+  return action ? executeBotAction(state, action, rng) : state;
+}
 
 export class RoomManager {
   private readonly rooms = new Map<string, InternalRoom>();
@@ -69,9 +181,11 @@ export class RoomManager {
     { readonly roomCode: string; readonly playerId: string }
   >();
   private readonly rng: () => number;
+  private readonly now: () => number;
 
-  constructor(rng: () => number = Math.random) {
+  constructor(rng: () => number = Math.random, now: () => number = Date.now) {
     this.rng = rng;
+    this.now = now;
   }
 
   private generateUniqueRoomCode(): string {
@@ -96,7 +210,10 @@ export class RoomManager {
       captainId: p.captainId,
       connected: p.connected,
       isHost: p.id === room.hostPlayerId,
-      ready: p.id === room.hostPlayerId || (p.ready && p.connected),
+      ready:
+        p.id === room.hostPlayerId || p.botLevel !== null || (p.ready && p.connected),
+      isBot: p.botLevel !== null,
+      ...(p.botLevel !== null ? { botLevel: p.botLevel } : {}),
     }));
     return {
       code: room.code,
@@ -105,6 +222,8 @@ export class RoomManager {
       started: room.gameState !== null,
       options: room.options,
       players,
+      turnRemainingMs:
+        room.deadlineAt === null ? null : Math.max(0, room.deadlineAt - this.now()),
     };
   }
 
@@ -137,6 +256,7 @@ export class RoomManager {
       socketId,
       connected: true,
       ready: false,
+      botLevel: null,
     };
 
     const room: InternalRoom = {
@@ -146,6 +266,9 @@ export class RoomManager {
       players: [hostPlayer],
       options: normalizeGameOptions(options),
       gameState: null,
+      botDueAt: null,
+      deadlineAt: null,
+      clockKey: null,
     };
 
     this.rooms.set(code, room);
@@ -182,8 +305,12 @@ export class RoomManager {
         if (existing.socketId && existing.socketId !== socketId) {
           this.socketToPlayer.delete(existing.socketId);
         }
+        const wasPaused = !hasConnectedPerson(room);
         existing.socketId = socketId;
         existing.connected = true;
+        if (wasPaused) {
+          this.restartClock(room);
+        }
         this.socketToPlayer.set(socketId, {
           roomCode: room.code,
           playerId: existing.id,
@@ -209,10 +336,7 @@ export class RoomManager {
       throw new Error('La sala ya está completa.');
     }
 
-    // First free seat: someone may have left the lobby before this player arrived.
-    const nextIndex = DEFAULT_PLAYER_PRESETS.findIndex(
-      (_, index) => !room.players.some((p) => p.id === `p${index + 1}`),
-    );
+    const nextIndex = findFreeSeat(room);
     const preset = DEFAULT_PLAYER_PRESETS[nextIndex];
     const newPlayer: InternalRoomPlayer = {
       id: `p${nextIndex + 1}`,
@@ -223,6 +347,7 @@ export class RoomManager {
       socketId,
       connected: true,
       ready: false,
+      botLevel: null,
     };
 
     room.players.push(newPlayer);
@@ -303,13 +428,78 @@ export class RoomManager {
     return this.toSnapshot(room);
   }
 
+  /** The room of a host still in the lobby; any other requester is refused. */
+  private requireHostLobby(roomCode: string, requesterPlayerId: string): InternalRoom {
+    const room = this.rooms.get(roomCode.toUpperCase());
+    if (!room) {
+      throw new Error('Sala no encontrada.');
+    }
+    if (room.hostPlayerId !== requesterPlayerId) {
+      throw new Error('Solo el anfitrión puede cambiar la tripulación.');
+    }
+    if (room.gameState !== null) {
+      throw new Error('No puedes cambiar la tripulación con la partida iniciada.');
+    }
+    return room;
+  }
+
+  /** Host only: fills a free seat with a bot of the chosen level. */
+  public addBot(
+    roomCode: string,
+    requesterPlayerId: string,
+    botLevel: BotLevel,
+  ): RoomSnapshot {
+    const room = this.requireHostLobby(roomCode, requesterPlayerId);
+    if (!BOT_LEVELS.includes(botLevel)) {
+      throw new Error('Nivel de IA no válido.');
+    }
+    if (room.players.length >= room.maxPlayers) {
+      throw new Error('La sala ya está completa.');
+    }
+    const index = findFreeSeat(room);
+    const preset = DEFAULT_PLAYER_PRESETS[index];
+    room.players.push({
+      id: `p${index + 1}`,
+      name: `${preset.name} (IA)`,
+      color: preset.color,
+      captainId:
+        CAPTAIN_ORDER.find((id) => !room.players.some((p) => p.captainId === id)) ??
+        CAPTAIN_ORDER[index % CAPTAIN_ORDER.length],
+      sessionToken: randomUUID(),
+      socketId: null,
+      connected: true,
+      ready: true,
+      botLevel,
+    });
+    return this.toSnapshot(room);
+  }
+
+  /**
+   * Host only: frees the seat of a bot, or of a guest who lost the connection and would
+   * otherwise keep the crew from being ready.
+   */
+  public removeSeat(
+    roomCode: string,
+    requesterPlayerId: string,
+    seatPlayerId: string,
+  ): RoomSnapshot {
+    const room = this.requireHostLobby(roomCode, requesterPlayerId);
+    const index = room.players.findIndex((p) => p.id === seatPlayerId);
+    const seat = room.players[index];
+    if (!seat || seat.id === room.hostPlayerId) {
+      throw new Error('Ese puesto no se puede liberar.');
+    }
+    if (seat.botLevel === null && seat.connected) {
+      throw new Error('Solo puedes retirar a la IA o a quien haya perdido la conexión.');
+    }
+    room.players.splice(index, 1);
+    return this.toSnapshot(room);
+  }
+
   public startGame(
     roomCode: string,
     requesterPlayerId: string,
-  ): {
-    readonly snapshot: RoomSnapshot;
-    readonly stateBySocketId: ReadonlyMap<string, GameState>;
-  } {
+  ): GameUpdate {
     const room = this.rooms.get(roomCode.toUpperCase());
     if (!room) {
       throw new Error('Sala no encontrada.');
@@ -320,15 +510,19 @@ export class RoomManager {
     if (room.gameState !== null) {
       throw new Error('La partida ya ha comenzado.');
     }
-    if (room.players.length < 3 || room.players.length > 4) {
-      throw new Error('Se necesitan 3 o 4 jugadores conectados para empezar.');
+    if (room.players.length < 2) {
+      throw new Error('Se necesitan al menos 2 participantes para empezar.');
+    }
+    if (this.toSnapshot(room).players.some((p) => !p.ready)) {
+      throw new Error('Todavía hay navegantes sin confirmar que están listos.');
     }
 
     const configs: PlayerConfig[] = room.players.map((p) => ({
       id: p.id,
       name: p.name,
       color: p.color,
-      isBot: false,
+      isBot: p.botLevel !== null,
+      ...(p.botLevel !== null ? { botLevel: p.botLevel } : {}),
       captainId: p.captainId,
     }));
 
@@ -339,6 +533,7 @@ export class RoomManager {
       room.options.victoryTarget,
       this.rng,
     );
+    this.restartClock(room);
 
     return {
       snapshot: this.toSnapshot(room),
@@ -350,10 +545,7 @@ export class RoomManager {
     roomCode: string,
     playerId: string,
     action: ClientGameAction,
-  ): {
-    readonly snapshot: RoomSnapshot;
-    readonly stateBySocketId: ReadonlyMap<string, GameState>;
-  } {
+  ): GameUpdate {
     const room = this.rooms.get(roomCode.toUpperCase());
     if (!room) {
       throw new Error('Sala no encontrada.');
@@ -376,6 +568,14 @@ export class RoomManager {
     const active = getActivePlayer(room.gameState);
     if (!isTradeResponse && !isDiscard && active.id !== playerId) {
       throw new Error(`No es tu turno (turno de ${active.name}).`);
+    }
+
+    if (
+      'offerId' in action &&
+      action.offerId !== undefined &&
+      action.offerId !== room.gameState.activeTradeOffer?.id
+    ) {
+      throw new Error('Esa oferta ya no está disponible.');
     }
 
     let nextState: GameState;
@@ -448,7 +648,10 @@ export class RoomManager {
         );
         break;
       case TRADE_ACTION_TYPES.ACCEPT:
-        nextState = acceptPlayerTrade(room.gameState, playerId);
+        nextState = agreeToPlayerTrade(room.gameState, playerId);
+        break;
+      case TRADE_ACTION_TYPES.CONFIRM:
+        nextState = confirmPlayerTrade(room.gameState, playerId, action.withPlayerId);
         break;
       case TRADE_ACTION_TYPES.REJECT:
         nextState = rejectPlayerTrade(room.gameState, playerId);
@@ -471,12 +674,83 @@ export class RoomManager {
         throw new Error('Acción de juego no reconocida.');
     }
 
-    room.gameState = nextState;
+    return this.commit(room, nextState);
+  }
 
+  private commit(room: InternalRoom, nextState: GameState): GameUpdate {
+    const rolled = nextState.lastRoll?.rollId !== room.gameState?.lastRoll?.rollId;
+    room.gameState = nextState;
+    this.updateClock(room, rolled ? BOT_AFTER_ROLL_MS : BOT_STEP_MS);
     return {
       snapshot: this.toSnapshot(room),
       stateBySocketId: this.buildFilteredStates(room),
     };
+  }
+
+  /** Schedules the next bot move and refills the clock when the wait is a new one. */
+  private updateClock(room: InternalRoom, botDelayMs: number): void {
+    const state = room.gameState;
+    room.botDueAt = state && isBotPending(state) ? this.now() + botDelayMs : null;
+
+    const key = state ? getClockKey(state) : null;
+    if (key !== room.clockKey) {
+      const limit = room.options.turnLimitSeconds;
+      room.clockKey = key;
+      room.deadlineAt = key !== null && limit ? this.now() + limit * 1000 : null;
+    }
+  }
+
+  private restartClock(room: InternalRoom): void {
+    room.clockKey = null;
+    room.deadlineAt = null;
+    this.updateClock(room, BOT_STEP_MS);
+  }
+
+  /**
+   * Milliseconds until `runAutomation` has something to do, or null if the room only
+   * waits for people. Rooms pause while nobody is connected.
+   */
+  public getAutomationDelay(roomCode: string): number | null {
+    const room = this.rooms.get(roomCode);
+    if (!room?.gameState || !hasConnectedPerson(room)) {
+      return null;
+    }
+    const dueTimes = [room.botDueAt, room.deadlineAt].filter((at) => at !== null);
+    return dueTimes.length > 0 ? Math.max(0, Math.min(...dueTimes) - this.now()) : null;
+  }
+
+  /** Plays the bot move or the overdue step that is due now, if any. */
+  public runAutomation(roomCode: string): GameUpdate | null {
+    const room = this.rooms.get(roomCode);
+    const state = room?.gameState;
+    if (!room || !state || !hasConnectedPerson(room)) {
+      return null;
+    }
+    const now = this.now();
+
+    if (room.deadlineAt !== null && room.deadlineAt <= now) {
+      const key = room.clockKey;
+      const next = playOverdueStep(state, this.rng);
+      const update = this.commit(room, next);
+      if (room.clockKey !== key) {
+        return update;
+      }
+      // Still the same wait, such as the turn of whoever did not roll in time.
+      room.deadlineAt = now + GRACE_MS;
+      return { ...update, snapshot: this.toSnapshot(room) };
+    }
+
+    if (room.botDueAt !== null && room.botDueAt <= now) {
+      let next = state;
+      try {
+        next = playBotStep(state, this.rng);
+      } catch (err) {
+        console.error(`Bot move failed in room ${room.code}:`, err);
+      }
+      // A bot that cannot move must not freeze the table.
+      return this.commit(room, next === state ? playOverdueStep(state, this.rng) : next);
+    }
+    return null;
   }
 
   public disconnectSocket(socketId: string): RoomSnapshot | null {
@@ -515,12 +789,14 @@ export class RoomManager {
       if (idx !== -1) {
         room.players.splice(idx, 1);
       }
-      if (room.players.length === 0) {
+      // Bots can neither host nor keep a room alive.
+      const people = room.players.filter((p) => p.botLevel === null);
+      if (people.length === 0) {
         this.rooms.delete(room.code);
         return null;
       }
-      if (!room.players.some((p) => p.id === room.hostPlayerId)) {
-        room.hostPlayerId = room.players[0].id;
+      if (!people.some((p) => p.id === room.hostPlayerId)) {
+        room.hostPlayerId = (people.find((p) => p.connected) ?? people[0]).id;
       }
       return this.toSnapshot(room);
     }

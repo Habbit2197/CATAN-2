@@ -360,6 +360,120 @@
   font-size: 1.15rem;
 }
 
+.medals-btn {
+  appearance: none;
+  width: 100%;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 0;
+  border-top: 1px solid rgba(201, 162, 83, 0.25);
+  background: transparent;
+  color: #f6dfa0;
+  font-size: 0.86rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+/* ---------- Medals ---------- */
+.guide-body .medal-list {
+  margin: 0;
+}
+
+.medal {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 0;
+  border-bottom: 1px solid rgba(201, 162, 83, 0.2);
+  color: #cbbb96;
+}
+
+.medal > span:last-child {
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+}
+
+.medal strong {
+  font-size: 0.95rem;
+}
+
+.medal-goal {
+  font-size: 0.82rem;
+  line-height: 1.35;
+}
+
+.medal small {
+  font-size: 0.74rem;
+  color: #a89a7c;
+}
+
+.medal.is-won strong {
+  color: #f6dfa0;
+}
+
+.medal.is-won .medal-goal {
+  color: #efe3c4;
+}
+
+.medal.is-won small {
+  color: #a9dba0;
+}
+
+.medal-disc {
+  --metal: #3b342b;
+  --edge: #6d6251;
+  position: relative;
+  flex: 0 0 auto;
+  width: 62px;
+  height: 62px;
+  display: grid;
+  place-items: center;
+  color: #8b7f6a;
+}
+
+.medal.is-won .medal-disc {
+  --metal: #c9a253;
+  --edge: #f3dc9c;
+  color: #2d1d08;
+  filter: drop-shadow(0 3px 5px rgba(0, 0, 0, 0.5));
+}
+
+.medal-disc > svg {
+  grid-area: 1 / 1;
+  position: relative;
+}
+
+.medal-rim {
+  width: 100%;
+  height: 100%;
+  fill: none;
+}
+
+.medal-metal {
+  fill: var(--metal);
+}
+
+.medal-rope {
+  stroke: var(--edge);
+  stroke-width: 4;
+  stroke-dasharray: 4 2.07;
+}
+
+.medal-groove {
+  stroke: rgba(20, 12, 4, 0.5);
+  stroke-width: 1.4;
+}
+
+.guide-body .medal-note {
+  margin-top: 12px;
+  font-size: 0.78rem;
+  color: #cbbb96;
+}
+
 /* ---------- Connection status ---------- */
 .connection-status {
   --light: #a89a7c;
@@ -548,6 +662,46 @@
 .crew-name small {
   font-size: 0.68rem;
   color: #d5c6a3;
+}
+
+.ready-tag {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #d5c6a3;
+}
+
+.ready-tag.is-ready {
+  color: #a9dba0;
+}
+
+.add-bot {
+  display: grid;
+  gap: 8px;
+}
+
+.add-bot-btn {
+  appearance: none;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 1px dashed rgba(226, 194, 122, 0.7);
+  border-radius: 10px;
+  background: transparent;
+  color: #f6dfa0;
+  font-size: 0.86rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.add-bot-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .crew-captain {

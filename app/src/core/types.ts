@@ -135,6 +135,8 @@ export interface PlayerStats {
   readonly tideTradesMade: number;
   /** Subset of tradesMade closed with another navigator (each one counts for both sides). */
   readonly playerTradesMade?: number;
+  /** Subset of tradesMade with the bank at a rate that only a harbour gives. */
+  readonly portTradesMade?: number;
 }
 
 export interface PlayerState {
@@ -167,6 +169,8 @@ export interface TradeOffer {
   readonly offering: ResourceHand;
   readonly requesting: ResourceHand;
   readonly rejectedByPlayerIds: readonly string[];
+  /** Rivals willing to take an open offer; its proposer picks one to close the deal. */
+  readonly acceptedByPlayerIds?: readonly string[];
   readonly isCounter: boolean;
   readonly turnOwnerId: string;
 }

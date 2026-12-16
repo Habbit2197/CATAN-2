@@ -17,6 +17,7 @@ import { SoundToggle } from '../hud/SoundToggle.tsx';
 import { CaptainPicker } from './CaptainPicker.tsx';
 import { ConnectionStatus } from './ConnectionStatus.tsx';
 import { HowToPlayModal } from './HowToPlayModal.tsx';
+import { MedalsModal } from './MedalsModal.tsx';
 import { MenuBackdrop } from './MenuBackdrop.tsx';
 import { PlayerStatsStrip } from './PlayerStatsStrip.tsx';
 import './menu.css';
@@ -295,9 +296,9 @@ function OnlineSetup({
       {tab === 'create' ? (
         <>
           <Choice label="Tripulación" options={SEAT_OPTIONS} value={seats} onChange={setSeats} />
-          <GameOptionsPicker value={options} onChange={setOptions} />
+          <GameOptionsPicker value={options} onChange={setOptions} withTurnLimit />
           <p className="setup-note">
-            En Online solo navegan personas. La dificultad de la IA se elige en «Contra la IA».
+            Dentro de la sala podrás cubrir los puestos libres con navegantes de la IA.
           </p>
         </>
       ) : (
@@ -332,8 +333,13 @@ function OnlineLobby({
   readonly room: NonNullable<Multiplayer['room']>;
 }) {
   const isHost = room.hostPlayerId === mp.playerId;
-  const canStart = room.players.length >= 3;
   const me = room.players.find((p) => p.id === mp.playerId);
+  const isReady = me?.ready === true;
+  const unreadyCount = room.players.filter((p) => !p.isHost && !p.ready).length;
+  const hasCrew = room.players.length >= 2;
+  const canStart = hasCrew && unreadyCount === 0;
+  const hasFreeSeat = room.players.length < room.maxPlayers;
+  const [botLevel, setBotLevel] = useState<BotLevel>('navigator');
 
   return (
     <Panel
@@ -348,20 +354,40 @@ function OnlineLobby({
               {mp.error}
             </div>
           )}
-          <button
-            type="button"
-            className={`primary-cta-btn ${isHost && canStart ? 'cta-roll' : 'cta-waiting'}`}
-            disabled={!isHost || !canStart || !mp.connected}
-            onClick={() => ignoreRejection(mp.startGame())}
-          >
-            {!canStart ? 'Faltan navegantes (mínimo 3)' : isHost ? 'Zarpar' : 'Esperando al anfitrión…'}
-          </button>
+          {isHost ? (
+            <button
+              type="button"
+              className={`primary-cta-btn ${canStart ? 'cta-roll' : 'cta-waiting'}`}
+              disabled={!canStart || !mp.connected}
+              onClick={() => ignoreRejection(mp.startGame())}
+            >
+              {!hasCrew
+                ? 'Falta al menos 1 participante'
+                : canStart
+                  ? 'Iniciar partida'
+                  : `Falta que ${unreadyCount === 1 ? '1 navegante confirme' : `${unreadyCount} navegantes confirmen`}`}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={`primary-cta-btn ${isReady ? 'cta-waiting' : 'cta-roll'}`}
+              aria-pressed={isReady}
+              disabled={!mp.connected}
+              onClick={() => {
+                playUiTap();
+                ignoreRejection(mp.setReady(!isReady));
+              }}
+            >
+              {isReady ? 'Cancelar' : 'Estoy listo'}
+            </button>
+          )}
         </>
       }
     >
       <ConnectionStatus status={mp.status} />
       <p className="setup-note">
         Comparte el código {room.code}. A bordo: {room.players.length} de {room.maxPlayers}.
+        {!isHost && isReady && ' Listo: el anfitrión iniciará la partida.'}
       </p>
 
       <ul className="crew-list is-single">
@@ -373,6 +399,7 @@ function OnlineLobby({
               <small>
                 {[
                   getCaptainDef(p.captainId).name,
+                  p.isBot && p.botLevel && BOT_LEVEL_LABELS[p.botLevel].title,
                   p.isHost && 'anfitrión',
                   p.id === mp.playerId && 'tú',
                   !p.connected && 'sin conexión',
@@ -381,13 +408,57 @@ function OnlineLobby({
                   .join(' · ')}
               </small>
             </span>
+            {!p.isHost && (
+              <span className={`ready-tag ${p.ready ? 'is-ready' : ''}`}>
+                <GameIcon name={p.ready ? 'check' : 'hourglass'} size={13} />
+                {p.ready ? 'Listo' : 'Pendiente'}
+              </span>
+            )}
             <CaptainEmblem captainId={p.captainId} size={22} />
+            {isHost && !p.isHost && (p.isBot || !p.connected) && (
+              <button
+                type="button"
+                className="crew-captain"
+                aria-label={`Retirar a ${p.name} de la sala`}
+                disabled={!mp.connected}
+                onClick={() => {
+                  playUiTap();
+                  ignoreRejection(mp.removeSeat(p.id));
+                }}
+              >
+                <GameIcon name="close" size={16} />
+              </button>
+            )}
           </li>
         ))}
       </ul>
 
+      {isHost && hasFreeSeat && (
+        <div className="add-bot">
+          <Choice
+            label="Cubrir un puesto con la IA"
+            options={BOT_LEVELS.map((level) => ({ value: level, ...BOT_LEVEL_LABELS[level] }))}
+            value={botLevel}
+            onChange={setBotLevel}
+          />
+          <button
+            type="button"
+            className="add-bot-btn"
+            disabled={!mp.connected}
+            onClick={() => {
+              playUiTap();
+              ignoreRejection(mp.addBot(botLevel));
+            }}
+          >
+            <GameIcon name="helm" size={16} />
+            Añadir {BOT_LEVEL_LABELS[botLevel].title}
+          </button>
+        </div>
+      )}
+
       {room.options && (
         <GameOptionsPicker
+          withTurnLimit
           value={room.options}
           onChange={isHost ? (next) => ignoreRejection(mp.updateRoomOptions(next)) : undefined}
         />
@@ -447,6 +518,7 @@ export function StartScreen({
 }) {
   const [view, setView] = useState<View>('menu');
   const [isGuideOpen, setIsGuideOpen] = useState(false);
+  const [isMedalsOpen, setIsMedalsOpen] = useState(false);
 
   const go = (next: View) => {
     playUiTap();
@@ -531,7 +603,7 @@ export function StartScreen({
               {mp.error}
             </div>
           )}
-          <PlayerStatsStrip />
+          <PlayerStatsStrip onOpenMedals={() => setIsMedalsOpen(true)} />
         </nav>
       </div>
     );
@@ -542,6 +614,7 @@ export function StartScreen({
       <MenuBackdrop />
       {content}
       {isGuideOpen && <HowToPlayModal onClose={() => setIsGuideOpen(false)} />}
+      {isMedalsOpen && <MedalsModal onClose={() => setIsMedalsOpen(false)} />}
     </div>
   );
 }

@@ -19,6 +19,7 @@ import { ResourceIcon } from './ResourceIcon.tsx';
 import { RESOURCE_META, RESOURCE_ORDER } from './resourceMeta.ts';
 
 export interface CounterPrefill {
+  readonly offerId: string;
   readonly responderId: string;
   readonly toPlayerId: string;
   readonly offering: ResourceHand;
@@ -454,14 +455,17 @@ export function IncomingTradeCard({
   onlineViewerId,
   onAccept,
   onReject,
+  onConfirm,
   onStartCounter,
 }: {
   readonly state: GameState;
   readonly offer: TradeOffer;
   readonly isOnline: boolean;
   readonly onlineViewerId: string | null;
-  readonly onAccept: (responderId: string) => void;
-  readonly onReject: (responderId: string) => void;
+  readonly onAccept: (responderId: string, offerId: string) => void;
+  readonly onReject: (responderId: string, offerId: string) => void;
+  /** Online: the proposer closes an open offer with one of the rivals who agreed. */
+  readonly onConfirm: (withPlayerId: string, offerId: string) => void;
   readonly onStartCounter: (offer: TradeOffer, responderId: string) => void;
 }) {
   const proposer = state.players.find((p) => p.id === offer.fromPlayerId);
@@ -485,6 +489,12 @@ export function IncomingTradeCard({
   if (isOnline) {
     if (!onlineViewerId) return null;
     if (onlineViewerId === offer.fromPlayerId) {
+      const recipients = state.players.filter(
+        (p) =>
+          p.id !== offer.fromPlayerId &&
+          (offer.toPlayerId === null || offer.toPlayerId === p.id),
+      );
+      const canDeliver = canAfford(proposer.resources, offer.offering);
       const targetName = offer.toPlayerId
         ? state.players.find((p) => p.id === offer.toPlayerId)?.name ?? 'rival'
         : 'todos los rivales';
@@ -495,16 +505,46 @@ export function IncomingTradeCard({
             <button
               type="button"
               className="pill-cancel-btn"
-              onClick={() => onReject(onlineViewerId)}
+              onClick={() => onReject(onlineViewerId, offer.id)}
             >
               Retirar
             </button>
           </div>
           <div className="incoming-trade-flow">
-            <HandChips hand={offer.offering} />
+            <div className="flow-side">
+              <small>Das</small>
+              <HandChips hand={offer.offering} />
+            </div>
             <span className="trade-arrow">⇄</span>
-            <HandChips hand={offer.requesting} />
+            <div className="flow-side">
+              <small>Recibes</small>
+              <HandChips hand={offer.requesting} />
+            </div>
           </div>
+          <ul className="trade-answers">
+            {recipients.map((p) => {
+              const hasAccepted = offer.acceptedByPlayerIds?.includes(p.id) ?? false;
+              const hasRejected = offer.rejectedByPlayerIds.includes(p.id);
+              return (
+                <li key={p.id}>
+                  <span className="mini-dot" style={{ backgroundColor: p.color }} aria-hidden="true" />
+                  <span className="trade-answer-name">{p.name.replace(' (IA)', '')}</span>
+                  {hasAccepted ? (
+                    <button
+                      type="button"
+                      className="trade-resp-btn resp-accept"
+                      disabled={!canDeliver}
+                      onClick={() => onConfirm(p.id, offer.id)}
+                    >
+                      Cerrar trato
+                    </button>
+                  ) : (
+                    <small>{hasRejected ? 'Rechaza' : 'Pensando…'}</small>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
         </div>
       );
     }
@@ -518,6 +558,27 @@ export function IncomingTradeCard({
 
     const viewer = state.players.find((p) => p.id === onlineViewerId);
     const canAccept = viewer ? canAfford(viewer.resources, offer.requesting) : false;
+
+    if (offer.acceptedByPlayerIds?.includes(onlineViewerId)) {
+      return (
+        <div className="incoming-trade-card" role="status">
+          <div className="incoming-trade-head">
+            <span className="incoming-badge">
+              Has aceptado. {proposer.name} elige con quién cerrar el trato.
+            </span>
+            <button
+              type="button"
+              className="pill-cancel-btn"
+              onClick={() => onReject(onlineViewerId, offer.id)}
+            >
+              Retirarme
+            </button>
+          </div>
+        </div>
+      );
+    }
+    // A counteroffer would replace an offer that others have already agreed to
+    const canCounter = !offer.acceptedByPlayerIds?.length;
 
     return (
       <div className="incoming-trade-card" role="region" aria-label="Oferta de intercambio">
@@ -551,13 +612,14 @@ export function IncomingTradeCard({
             type="button"
             className="trade-resp-btn resp-accept"
             disabled={!canAccept}
-            onClick={() => onAccept(onlineViewerId)}
+            onClick={() => onAccept(onlineViewerId, offer.id)}
           >
             Aceptar
           </button>
           <button
             type="button"
             className="trade-resp-btn resp-counter"
+            disabled={!canCounter}
             onClick={() => onStartCounter(offer, onlineViewerId)}
           >
             Contraofertar
@@ -565,11 +627,12 @@ export function IncomingTradeCard({
           <button
             type="button"
             className="trade-resp-btn resp-reject"
-            onClick={() => onReject(onlineViewerId)}
+            onClick={() => onReject(onlineViewerId, offer.id)}
           >
             Rechazar
           </button>
         </div>
+        {!canAccept && <small className="trade-shortage">No tienes las cartas que pide.</small>}
       </div>
     );
   }
@@ -588,7 +651,7 @@ export function IncomingTradeCard({
           <button
             type="button"
             className="pill-cancel-btn"
-            onClick={() => onReject(offer.fromPlayerId)}
+            onClick={() => onReject(offer.fromPlayerId, offer.id)}
           >
             Retirar
           </button>
@@ -615,7 +678,7 @@ export function IncomingTradeCard({
         <button
           type="button"
           className="pill-cancel-btn"
-          onClick={() => onReject(offer.fromPlayerId)}
+          onClick={() => onReject(offer.fromPlayerId, offer.id)}
         >
           Retirar
         </button>
@@ -659,7 +722,7 @@ export function IncomingTradeCard({
           type="button"
           className="trade-resp-btn resp-accept"
           disabled={!canAccept}
-          onClick={() => onAccept(activeResponder.id)}
+          onClick={() => onAccept(activeResponder.id, offer.id)}
         >
           Aceptar ({activeResponder.name})
         </button>
@@ -673,7 +736,7 @@ export function IncomingTradeCard({
         <button
           type="button"
           className="trade-resp-btn resp-reject"
-          onClick={() => onReject(activeResponder.id)}
+          onClick={() => onReject(activeResponder.id, offer.id)}
         >
           Rechazar
         </button>

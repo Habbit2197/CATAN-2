@@ -48,13 +48,15 @@ const PIP_POSITIONS: Readonly<Record<number, readonly [number, number][]>> = {
   ],
 };
 
+type DieMotion = 'rolling' | 'landing' | 'still';
+
 function DieFace({
   value,
-  isRolling,
+  motion,
   accent,
 }: {
   readonly value: number;
-  readonly isRolling: boolean;
+  readonly motion: DieMotion;
   readonly accent?: 'red' | 'amber' | 'neutral';
 }) {
   const gradientId = useId();
@@ -65,7 +67,7 @@ function DieFace({
   return (
     <svg
       viewBox="0 0 100 100"
-      className={`die-svg ${isRolling ? 'die-rolling' : ''}`}
+      className={`die-svg is-${motion}`}
       aria-hidden="true"
     >
       <defs>
@@ -131,6 +133,16 @@ export function DiceRoller({
     };
   }, [isRolling]);
 
+  // Every new roll lands with a bounce, also those of rivals and bots. The result that
+  // was already on the table when the board appeared does not.
+  const [initialRollId] = useState(roll?.rollId ?? null);
+  const motion: DieMotion = isRolling
+    ? 'rolling'
+    : roll && roll.rollId !== initialRollId
+      ? 'landing'
+      : 'still';
+  const rollKey = isRolling ? 'rolling' : (roll?.rollId ?? 'none');
+
   const die1 = isRolling ? previewDice[0] : (roll?.die1 ?? 1);
   const die2 = isRolling ? previewDice[1] : (roll?.die2 ?? 6);
   const total = isRolling ? die1 + die2 : (roll?.total ?? null);
@@ -158,8 +170,8 @@ export function DiceRoller({
       title={canRoll ? 'Toca para tirar los dados' : undefined}
     >
       <div className="dice-pair">
-        <DieFace value={die1} isRolling={isRolling} accent={tone} />
-        <DieFace value={die2} isRolling={isRolling} accent={tone} />
+        <DieFace key={`a${rollKey}`} value={die1} motion={motion} accent={tone} />
+        <DieFace key={`b${rollKey}`} value={die2} motion={motion} accent={tone} />
       </div>
 
       <div className={`dice-total-badge tone-${tone}`}>

@@ -6,9 +6,15 @@ export type VictoryTarget = (typeof VICTORY_TARGETS)[number];
 
 export const MAP_MODES: readonly MapMode[] = ['balanced', 'random'];
 
+/** Seconds per turn in online rooms; 0 means no limit. */
+export const TURN_LIMITS = [0, 60, 90] as const;
+export type TurnLimit = (typeof TURN_LIMITS)[number];
+
 export interface GameOptions {
   readonly victoryTarget: VictoryTarget;
   readonly mapMode: MapMode;
+  /** Online only, enforced by the server. Absent means no limit. */
+  readonly turnLimitSeconds?: TurnLimit;
 }
 
 export const DEFAULT_GAME_OPTIONS: GameOptions = {
@@ -27,11 +33,16 @@ export function normalizeGameOptions(
   const candidate = (typeof raw === 'object' && raw !== null ? raw : {}) as {
     readonly victoryTarget?: unknown;
     readonly mapMode?: unknown;
+    readonly turnLimitSeconds?: unknown;
   };
+  const turnLimitSeconds =
+    TURN_LIMITS.find((limit) => limit === candidate.turnLimitSeconds) ??
+    base.turnLimitSeconds;
   return {
     victoryTarget:
       VICTORY_TARGETS.find((target) => target === candidate.victoryTarget) ??
       base.victoryTarget,
     mapMode: MAP_MODES.find((mode) => mode === candidate.mapMode) ?? base.mapMode,
+    ...(turnLimitSeconds ? { turnLimitSeconds } : {}),
   };
 }

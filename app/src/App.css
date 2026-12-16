@@ -442,6 +442,19 @@
   will-change: transform, opacity;
 }
 
+.resource-flight {
+  position: fixed;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 2px solid;
+  border-radius: 50%;
+  background: #f3e6c4;
+  box-shadow: 0 5px 12px rgba(0, 0, 0, 0.45);
+  will-change: transform, opacity;
+}
+
 .resource-float strong {
   font-family: 'Cormorant Garamond', Georgia, serif;
   font-size: 0.95rem;
@@ -555,26 +568,55 @@
   filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.35));
 }
 
+/* In the air: full turns and a hop, one die slightly behind the other */
 @keyframes dieTumble {
   0% {
-    transform: rotate(0deg) scale(1);
-  }
-  25% {
-    transform: rotate(-14deg) scale(1.08) translateY(-2px);
+    transform: perspective(160px) translateY(0) rotate3d(1, 1, 0.4, 0deg);
   }
   50% {
-    transform: rotate(12deg) scale(0.96) translateY(1px);
-  }
-  75% {
-    transform: rotate(-8deg) scale(1.06) translateY(-1px);
+    transform: perspective(160px) translateY(-11px) rotate3d(1, 1, 0.4, 180deg);
   }
   100% {
-    transform: rotate(0deg) scale(1);
+    transform: perspective(160px) translateY(0) rotate3d(1, 1, 0.4, 360deg);
   }
 }
 
-.die-rolling {
-  animation: dieTumble 0.24s linear infinite;
+@keyframes dieLand {
+  0% {
+    transform: translateY(-20px) rotate(-200deg) scale(1.15);
+    animation-timing-function: cubic-bezier(0.5, 0, 0.9, 0.5);
+  }
+  45% {
+    transform: translateY(0) rotate(12deg) scale(1.08, 0.86);
+    animation-timing-function: cubic-bezier(0.2, 0.6, 0.4, 1);
+  }
+  66% {
+    transform: translateY(-7px) rotate(-6deg) scale(1);
+    animation-timing-function: cubic-bezier(0.5, 0, 0.9, 0.5);
+  }
+  85% {
+    transform: translateY(0) rotate(2deg) scale(1.04, 0.95);
+  }
+  100% {
+    transform: none;
+  }
+}
+
+.die-svg.is-rolling {
+  animation: dieTumble 0.42s linear infinite;
+}
+
+.die-svg.is-landing {
+  animation: dieLand 0.52s both;
+}
+
+.die-svg.is-rolling + .die-svg.is-rolling {
+  animation-delay: -0.16s;
+  animation-direction: reverse;
+}
+
+.die-svg.is-landing + .die-svg.is-landing {
+  animation-delay: 0.06s;
 }
 
 .dice-total-badge {
@@ -644,39 +686,6 @@
   cursor: pointer;
 }
 
-/* Turn Log Overlay Drawer */
-.turn-log-drawer {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  width: min(330px, calc(100% - 16px));
-  max-height: calc(100% - 16px);
-  display: flex;
-  flex-direction: column;
-  border-radius: 16px;
-  background: rgba(11, 20, 36, 0.94);
-  border: 1px solid rgba(148, 163, 184, 0.25);
-  box-shadow: 0 18px 40px rgba(2, 6, 23, 0.7);
-  backdrop-filter: blur(14px);
-  z-index: 30;
-  overflow: hidden;
-}
-
-.turn-log-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 14px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
-}
-
-.turn-log-header h2 {
-  margin: 0;
-  font-size: 0.88rem;
-  font-weight: 700;
-  color: #f8fafc;
-}
-
 .log-close-btn {
   appearance: none;
   border: none;
@@ -687,58 +696,6 @@
   border-radius: 8px;
   cursor: pointer;
   font-size: 0.85rem;
-}
-
-.turn-log-list {
-  list-style: none;
-  margin: 0;
-  padding: 8px 12px 12px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.turn-log-item {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 7px 9px;
-  border-radius: 10px;
-  background: rgba(30, 41, 59, 0.55);
-}
-
-.log-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  margin-top: 4px;
-  flex-shrink: 0;
-}
-
-.log-body {
-  min-width: 0;
-  flex: 1;
-}
-
-.log-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 0.72rem;
-  color: #94a3b8;
-  margin-bottom: 2px;
-}
-
-.log-meta strong {
-  color: #f1f5f9;
-}
-
-.log-body p {
-  margin: 0;
-  font-size: 0.78rem;
-  color: #cbd5e1;
-  line-height: 1.35;
 }
 
 /* =========================================================
@@ -1779,7 +1736,8 @@
   color: #052e16;
 }
 
-.resp-accept:disabled {
+.resp-accept:disabled,
+.resp-counter:disabled {
   opacity: 0.42;
   cursor: not-allowed;
 }
@@ -1794,6 +1752,42 @@
   background: rgba(239, 68, 68, 0.2);
   border-color: rgba(248, 113, 113, 0.45);
   color: #fecaca;
+}
+
+.trade-answers {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+
+.trade-answers li {
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.8rem;
+  color: #f8fafc;
+}
+
+.trade-answer-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.trade-answers .trade-resp-btn {
+  padding: 0 14px;
+}
+
+.trade-answers small,
+.trade-shortage {
+  font-size: 0.74rem;
+  color: #cbd5e1;
 }
 
 .lookout-steal-box {
@@ -2696,11 +2690,6 @@
   font-family: 'Cormorant Garamond', Georgia, serif;
 }
 
-.turn-log-drawer {
-  background: linear-gradient(180deg, rgba(38, 27, 17, 0.98), rgba(24, 17, 11, 0.98));
-  border-color: rgba(201, 162, 83, 0.3);
-}
-
 /* Scoreboard popover lives outside the scrolling strip so it is not clipped */
 .scoreboard-wrap {
   position: relative;
@@ -3215,4 +3204,172 @@
   .bot-activity {
     animation: none;
   }
+}
+
+/* ---------- Online turn clock ---------- */
+.turn-clock {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border: 1px solid rgba(201, 162, 83, 0.5);
+  border-radius: 999px;
+  background: rgba(24, 16, 10, 0.85);
+  color: #f3e6c4;
+  font-size: 0.78rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.turn-clock.is-low {
+  border-color: #f87171;
+  color: #fecaca;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .die-svg,
+  .voyage-log {
+    animation: none !important;
+  }
+}
+
+/* ---------- Voyage log: parchment unrolled over the sea ---------- */
+.voyage-log {
+  --ink: #33230f;
+  --ink-soft: #664c28;
+  position: fixed;
+  /* Leaves the top bar, and its log button, uncovered */
+  top: calc(env(safe-area-inset-top) + 62px);
+  right: 8px;
+  width: min(350px, calc(100vw - 16px));
+  max-height: min(600px, calc(100dvh - env(safe-area-inset-top) - 78px));
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #8a6a36;
+  border-radius: 3px;
+  background: #ead9b0;
+  box-shadow:
+    inset 0 0 34px rgba(122, 84, 32, 0.38),
+    0 18px 40px rgba(5, 3, 1, 0.7);
+  color: var(--ink);
+  z-index: 40;
+  overflow: hidden;
+  animation: unroll 0.28s cubic-bezier(0.2, 0.8, 0.3, 1) both;
+}
+
+@keyframes unroll {
+  from {
+    clip-path: inset(0 0 88% 0);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+.voyage-log-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 4px 0 14px;
+}
+
+.voyage-log-head h2 {
+  margin: 0;
+  font-family: 'Cormorant Garamond', Georgia, serif;
+  font-size: 1.4rem;
+  font-weight: 700;
+}
+
+.voyage-log-close {
+  appearance: none;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.voyage-log-filters {
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  margin: 0 8px;
+  border-bottom: 1px solid rgba(102, 76, 40, 0.5);
+}
+
+.voyage-log-filters button {
+  appearance: none;
+  min-height: 46px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 0.68rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.voyage-log-filters button.is-active {
+  border-bottom-color: #8c2f1c;
+  color: #8c2f1c;
+}
+
+.voyage-log-list {
+  margin: 0;
+  padding: 4px 14px 14px;
+  list-style: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.voyage-log-turn {
+  display: block;
+  padding: 10px 0 2px;
+  font-family: 'Cormorant Garamond', Georgia, serif;
+  font-size: 1.05rem;
+  font-weight: 700;
+  font-variant-numeric: lining-nums;
+  color: #8c2f1c;
+}
+
+.voyage-log-entry {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 6px 0;
+  border-bottom: 1px solid rgba(102, 76, 40, 0.22);
+}
+
+.voyage-log-entry > svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+  color: var(--ink-soft);
+}
+
+.voyage-log-entry p,
+.voyage-log-empty {
+  margin: 0;
+  min-width: 0;
+  font-size: 0.82rem;
+  line-height: 1.38;
+}
+
+.voyage-log-entry .mini-dot {
+  display: inline-block;
+  margin-right: 5px;
+  box-shadow: 0 0 0 1px rgba(51, 35, 15, 0.55);
+}
+
+.voyage-log-empty {
+  padding: 18px 14px 22px;
+  color: var(--ink-soft);
 }

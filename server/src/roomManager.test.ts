@@ -6,6 +6,7 @@ import {
   getTotalResourceCards,
   TRADE_ACTION_TYPES,
 } from '../../app/src/core/gameEngine.ts';
+import type { GameState, ResourceHand } from '../../app/src/core/types.ts';
 import { RoomManager } from './roomManager.ts';
 
 function createSeededRng(seed: number): () => number {
@@ -36,6 +37,8 @@ describe('authoritative RoomManager', () => {
       manager.startGame(hostSession.room.code, p2Session.playerId),
     ).toThrow();
 
+    manager.setReady(hostSession.room.code, 'p2', true);
+    manager.setReady(hostSession.room.code, 'p3', true);
     const started = manager.startGame(hostSession.room.code, hostSession.playerId);
     let p1State = started.stateBySocketId.get('sock-1');
     expect(p1State?.players[0].captainId).toBe('merchant');
@@ -147,6 +150,8 @@ describe('authoritative RoomManager', () => {
     const invalid = { victoryTarget: 1, mapMode: 'cheat' } as never;
     expect(manager.updateRoomOptions(room.code, 'p1', invalid).options).toEqual(updated.options);
 
+    manager.setReady(room.code, 'p2', true);
+    manager.setReady(room.code, 'p3', true);
     const state = manager.startGame(room.code, 'p1').stateBySocketId.get('sock-2');
     expect(state?.victoryTarget).toBe(12);
     expect(state?.board.mapMode).toBe('random');
@@ -183,5 +188,350 @@ describe('authoritative RoomManager', () => {
     const afterHostLeft = manager.leaveRoom('sock-1');
     expect(afterHostLeft?.hostPlayerId).toBe('p3');
     expect(() => manager.startGame(room.code, 'p3')).toThrow();
+  });
+});
+
+/** A manager with a clock the test moves by hand. */
+function createTimedManager(seed: number) {
+  let time = 1_000;
+  const manager = new RoomManager(createSeededRng(seed), () => time);
+  return {
+    manager,
+    advance: (ms: number) => {
+      time += ms;
+    },
+    /** Jumps to the next bot move or timeout and plays it. */
+    runNext: (code: string) => {
+      const delay = manager.getAutomationDelay(code);
+      if (delay === null) return null;
+      time += delay;
+      return manager.runAutomation(code);
+    },
+  };
+}
+
+/** Lets the clock and the bots play until the host can act in MAIN_ACTION. */
+function runUntilHostMainAction(
+  runNext: (code: string) => { readonly stateBySocketId: ReadonlyMap<string, GameState> } | null,
+  code: string,
+): GameState {
+  for (let i = 0; i < 400; i++) {
+    const state = runNext(code)?.stateBySocketId.get('sock-1');
+    if (state?.phase === 'MAIN_ACTION' && state.activePlayerIndex === 0) return state;
+  }
+  throw new Error('The host never reached MAIN_ACTION');
+}
+
+const hand = (patch: Partial<ResourceHand>): ResourceHand => ({ ...createEmptyHand(), ...patch });
+
+describe('lobby crew', () => {
+  it('lets only the host add and remove bots, up to the room size', () => {
+    const { manager } = createTimedManager(11);
+    const { room } = manager.createRoom('sock-1', 'Elena', 4);
+    manager.joinRoom('sock-2', room.code, 'Mateo');
+
+    expect(() => manager.addBot(room.code, 'p2', 'navigator')).toThrow();
+    expect(() => manager.addBot(room.code, 'p1', 'genius' as never)).toThrow();
+
+    manager.addBot(room.code, 'p1', 'apprentice');
+    const full = manager.addBot(room.code, 'p1', 'strategist');
+    expect(full.players.map((p) => p.botLevel ?? null)).toEqual([
+      null,
+      null,
+      'apprentice',
+      'strategist',
+    ]);
+    expect(full.players.filter((p) => p.isBot).every((p) => p.ready && p.connected)).toBe(true);
+    expect(new Set(full.players.map((p) => p.color)).size).toBe(4);
+    expect(() => manager.addBot(room.code, 'p1', 'navigator')).toThrow();
+    expect(() => manager.joinRoom('sock-3', room.code, 'Lucas')).toThrow();
+
+    // Guests cannot remove anybody, and the host cannot remove a connected person
+    expect(() => manager.removeSeat(room.code, 'p2', 'p3')).toThrow();
+    expect(() => manager.removeSeat(room.code, 'p1', 'p2')).toThrow();
+    expect(() => manager.removeSeat(room.code, 'p1', 'p1')).toThrow();
+    manager.removeSeat(room.code, 'p1', 'p3');
+    expect(manager.joinRoom('sock-3', room.code, 'Lucas').playerId).toBe('p3');
+  });
+
+  it('never leaves a bot as host nor keeps a room with only bots', () => {
+    const { manager } = createTimedManager(12);
+    const { room } = manager.createRoom('sock-1', 'Elena', 4);
+    manager.addBot(room.code, 'p1', 'navigator');
+    manager.joinRoom('sock-2', room.code, 'Mateo');
+    expect(manager.leaveRoom('sock-1')?.hostPlayerId).toBe('p3');
+    expect(manager.leaveRoom('sock-2')).toBeNull();
+    expect(manager.getRoomSnapshot(room.code)).toBeNull();
+  });
+
+  it('starts with 2 participants once every guest is ready', () => {
+    const { manager } = createTimedManager(13);
+    const { room } = manager.createRoom('sock-1', 'Elena', 4);
+    expect(() => manager.startGame(room.code, 'p1')).toThrow('2 participantes');
+
+    manager.joinRoom('sock-2', room.code, 'Mateo');
+    expect(() => manager.startGame(room.code, 'p1')).toThrow('listos');
+    manager.setReady(room.code, 'p2', true);
+    manager.setReady(room.code, 'p2', false);
+    expect(() => manager.startGame(room.code, 'p1')).toThrow('listos');
+    manager.setReady(room.code, 'p2', true);
+
+    // A guest who lost the connection is not ready, but the host can free the seat
+    manager.disconnectSocket('sock-2');
+    expect(() => manager.startGame(room.code, 'p1')).toThrow('listos');
+    manager.removeSeat(room.code, 'p1', 'p2');
+
+    manager.addBot(room.code, 'p1', 'strategist');
+    const state = manager.startGame(room.code, 'p1').stateBySocketId.get('sock-1');
+    expect(state?.players.map((p) => p.isBot)).toEqual([false, true]);
+    expect(state?.players[1].botLevel).toBe('strategist');
+    expect(() => manager.addBot(room.code, 'p1', 'navigator')).toThrow();
+  });
+});
+
+describe('server-driven turns', () => {
+  it('plays bot turns one paced step at a time and hands the turn back', () => {
+    const { manager, advance } = createTimedManager(21);
+    const { room } = manager.createRoom('sock-1', 'Elena', 3);
+    manager.addBot(room.code, 'p1', 'navigator');
+    manager.addBot(room.code, 'p1', 'apprentice');
+    let state = manager.startGame(room.code, 'p1').stateBySocketId.get('sock-1')!;
+    // It is the host's turn and there is no limit: nothing to automate
+    expect(manager.getAutomationDelay(room.code)).toBeNull();
+
+    state = manager.handlePlayerAction(room.code, 'p1', {
+      type: 'place_setup_settlement',
+      vertexId: getLegalSetupSettlementVertices(state)[0],
+    }).stateBySocketId.get('sock-1')!;
+    state = manager.handlePlayerAction(room.code, 'p1', {
+      type: 'place_setup_road',
+      edgeId: getLegalSetupRoadEdges(state)[0],
+    }).stateBySocketId.get('sock-1')!;
+
+    const delay = manager.getAutomationDelay(room.code)!;
+    expect(delay).toBeGreaterThanOrEqual(500);
+    expect(manager.runAutomation(room.code)).toBeNull();
+
+    // Two bots place twice each (settlement + road) before the host's second placement
+    let steps = 0;
+    while (manager.getAutomationDelay(room.code) !== null) {
+      advance(manager.getAutomationDelay(room.code)!);
+      state = manager.runAutomation(room.code)!.stateBySocketId.get('sock-1')!;
+      steps += 1;
+    }
+    expect(steps).toBe(8);
+    expect(state.phase).toBe('SETUP_ROUND_2');
+    expect(state.activePlayerIndex).toBe(0);
+  });
+
+  it('pauses while nobody is connected and resumes on reconnection', () => {
+    const { manager, advance } = createTimedManager(22);
+    const host = manager.createRoom('sock-1', 'Elena', 3, undefined, { turnLimitSeconds: 60 });
+    const { code } = host.room;
+    manager.addBot(code, 'p1', 'navigator');
+    manager.startGame(code, 'p1');
+    expect(manager.getAutomationDelay(code)).toBe(60_000);
+
+    manager.disconnectSocket('sock-1');
+    advance(300_000);
+    expect(manager.getAutomationDelay(code)).toBeNull();
+    expect(manager.runAutomation(code)).toBeNull();
+
+    manager.joinRoom('sock-9', code, 'Elena', host.sessionToken);
+    expect(manager.getAutomationDelay(code)).toBe(60_000);
+  });
+
+  it('rolls for whoever lets the time run out and then passes the turn', () => {
+    const { manager, advance, runNext } = createTimedManager(23);
+    const { room } = manager.createRoom('sock-1', 'Elena', 3, undefined, { turnLimitSeconds: 90 });
+    const { code } = room;
+    expect(room.options.turnLimitSeconds).toBe(90);
+    expect(manager.updateRoomOptions(code, 'p1', { turnLimitSeconds: 60 }).options.turnLimitSeconds).toBe(60);
+    manager.joinRoom('sock-2', code, 'Mateo');
+    manager.setReady(code, 'p2', true);
+    expect(manager.startGame(code, 'p1').snapshot.turnRemainingMs).toBe(60_000);
+
+    // Nobody touches the board: the clock alone completes the opening
+    let state: GameState | undefined;
+    for (let i = 0; i < 8; i++) state = runNext(code)?.stateBySocketId.get('sock-1');
+    expect(state?.phase).toBe('ROLL_DICE');
+    expect(manager.getAutomationDelay(code)).toBe(60_000);
+
+    advance(59_999);
+    expect(manager.runAutomation(code)).toBeNull();
+    const rolled = runNext(code)!;
+    expect(rolled.stateBySocketId.get('sock-1')?.lastRoll).not.toBeNull();
+    expect(rolled.stateBySocketId.get('sock-1')?.phase).not.toBe('ROLL_DICE');
+    expect(rolled.snapshot.turnRemainingMs).toBe(15_000);
+
+    for (let i = 0; i < 5; i++) {
+      state = runNext(code)?.stateBySocketId.get('sock-1');
+      if (state?.activePlayerIndex === 1) break;
+    }
+    expect(state?.activePlayerIndex).toBe(1);
+    expect(state?.phase).toBe('ROLL_DICE');
+    expect(manager.getRoomSnapshot(code)?.turnRemainingMs).toBe(60_000);
+  });
+
+  it('does not refill the clock when the player acts, and can be switched off', () => {
+    const { manager, advance } = createTimedManager(24);
+    const { room } = manager.createRoom('sock-1', 'Elena', 3, undefined, { turnLimitSeconds: 60 });
+    manager.addBot(room.code, 'p1', 'navigator');
+    const state = manager.startGame(room.code, 'p1').stateBySocketId.get('sock-1')!;
+    advance(20_000);
+    const update = manager.handlePlayerAction(room.code, 'p1', {
+      type: 'place_setup_settlement',
+      vertexId: getLegalSetupSettlementVertices(state)[0],
+    });
+    expect(update.snapshot.turnRemainingMs).toBe(40_000);
+
+    const other = manager.createRoom('sock-2', 'Mateo', 3, undefined, { turnLimitSeconds: 60 });
+    const off = manager.updateRoomOptions(other.room.code, 'p1', { turnLimitSeconds: 0 });
+    expect(off.options.turnLimitSeconds).toBeUndefined();
+  });
+
+  it('plays whole matches with bots and an absent person without getting stuck', () => {
+    for (const seed of [31, 32, 33, 34, 35]) {
+      const { manager, runNext } = createTimedManager(seed);
+      const { room } = manager.createRoom('sock-1', 'Elena', 4, undefined, {
+        turnLimitSeconds: 60,
+        victoryTarget: 8,
+      });
+      manager.addBot(room.code, 'p1', 'apprentice');
+      manager.addBot(room.code, 'p1', 'navigator');
+      manager.addBot(room.code, 'p1', 'strategist');
+      manager.startGame(room.code, 'p1');
+      let phase = '';
+      for (let i = 0; i < 6000 && phase !== 'GAME_OVER'; i++) {
+        const update = runNext(room.code);
+        expect(update).not.toBeNull();
+        phase = update!.stateBySocketId.get('sock-1')!.phase;
+      }
+      expect(phase).toBe('GAME_OVER');
+      expect(manager.getAutomationDelay(room.code)).toBeNull();
+    }
+  });
+});
+
+describe('online trading', () => {
+  /** Host with two people aboard, in MAIN_ACTION, plus a hand that the table can trade. */
+  function setUpTrade(seed: number) {
+    const timed = createTimedManager(seed);
+    const { manager, runNext } = timed;
+    const { code } = manager.createRoom('sock-1', 'Elena', 3, undefined, { turnLimitSeconds: 60 }).room;
+    manager.joinRoom('sock-2', code, 'Mateo');
+    manager.joinRoom('sock-3', code, 'Sofía');
+    manager.setReady(code, 'p2', true);
+    manager.setReady(code, 'p3', true);
+    manager.startGame(code, 'p1');
+    const resources = ['wood', 'brick', 'sheep', 'wheat', 'ore'] as const;
+    for (let i = 0; i < 400; i++) {
+      const update = runNext(code)!;
+      const [host, p2, p3] = ['sock-1', 'sock-2', 'sock-3'].map(
+        (id, idx) => update.stateBySocketId.get(id)!.players[idx].resources,
+      );
+      const state = update.stateBySocketId.get('sock-1')!;
+      if (state.phase !== 'MAIN_ACTION' || state.activePlayerIndex !== 0) continue;
+      const ask = resources.find((r) => p2[r] > 0 && p3[r] > 0);
+      const give = resources.find((r) => r !== ask && host[r] > 0);
+      if (ask && give) return { manager, code, ask, give, host, p3 };
+    }
+    throw new Error('No tradeable hand found');
+  }
+
+  it('lets the active player close an open offer with whoever accepted', () => {
+    const { manager, code, ask, give, host, p3 } = setUpTrade(41);
+    const offered = manager.handlePlayerAction(code, 'p1', {
+      type: TRADE_ACTION_TYPES.PROPOSE,
+      toPlayerId: null,
+      offering: hand({ [give]: 1 }),
+      requesting: hand({ [ask]: 1 }),
+    });
+    const offerId = offered.stateBySocketId.get('sock-2')!.activeTradeOffer!.id;
+
+    expect(() =>
+      manager.handlePlayerAction(code, 'p1', { type: TRADE_ACTION_TYPES.CONFIRM, withPlayerId: 'p3' }),
+    ).toThrow();
+    expect(() =>
+      manager.handlePlayerAction(code, 'p2', { type: TRADE_ACTION_TYPES.ACCEPT, offerId: 'tr:old' }),
+    ).toThrow('ya no está disponible');
+
+    manager.handlePlayerAction(code, 'p2', { type: TRADE_ACTION_TYPES.ACCEPT, offerId });
+    const both = manager.handlePlayerAction(code, 'p3', { type: TRADE_ACTION_TYPES.ACCEPT, offerId });
+    const seen = both.stateBySocketId.get('sock-1')!;
+    expect(seen.activeTradeOffer?.acceptedByPlayerIds).toEqual(['p2', 'p3']);
+    expect(seen.players[0].resources).toEqual(host);
+
+    // Somebody can still change their mind, and only the proposer closes the deal
+    const changed = manager.handlePlayerAction(code, 'p2', { type: TRADE_ACTION_TYPES.REJECT, offerId });
+    expect(changed.stateBySocketId.get('sock-1')?.activeTradeOffer?.acceptedByPlayerIds).toEqual(['p3']);
+    expect(() =>
+      manager.handlePlayerAction(code, 'p3', { type: TRADE_ACTION_TYPES.CONFIRM, withPlayerId: 'p3' }),
+    ).toThrow();
+
+    const closed = manager.handlePlayerAction(code, 'p1', {
+      type: TRADE_ACTION_TYPES.CONFIRM,
+      withPlayerId: 'p3',
+      offerId,
+    });
+    expect(closed.stateBySocketId.get('sock-1')?.activeTradeOffer).toBeNull();
+    expect(closed.stateBySocketId.get('sock-1')?.players[0].resources[ask]).toBe(host[ask] + 1);
+    expect(closed.stateBySocketId.get('sock-3')?.players[2].resources[give]).toBe(p3[give] + 1);
+  });
+
+  it('closes a targeted offer as soon as its only recipient accepts', () => {
+    const { manager, code, ask, give, host } = setUpTrade(42);
+    manager.handlePlayerAction(code, 'p1', {
+      type: TRADE_ACTION_TYPES.PROPOSE,
+      toPlayerId: 'p2',
+      offering: hand({ [give]: 1 }),
+      requesting: hand({ [ask]: 1 }),
+    });
+    const closed = manager.handlePlayerAction(code, 'p2', { type: TRADE_ACTION_TYPES.ACCEPT });
+    expect(closed.stateBySocketId.get('sock-1')?.activeTradeOffer).toBeNull();
+    expect(closed.stateBySocketId.get('sock-1')?.players[0].resources[give]).toBe(host[give] - 1);
+  });
+
+  it('rejects hands with negative amounts', () => {
+    const { manager, code, ask, give } = setUpTrade(43);
+    expect(() =>
+      manager.handlePlayerAction(code, 'p1', {
+        type: TRADE_ACTION_TYPES.PROPOSE,
+        toPlayerId: null,
+        offering: { ...hand({ [give]: 2 }), [ask]: -1 },
+        requesting: hand({ [ask]: 1 }),
+      }),
+    ).toThrow('inválida');
+  });
+
+  it('gets an answer from every bot without taking the turn away', () => {
+    const { manager, runNext } = createTimedManager(44);
+    const { code } = manager.createRoom('sock-1', 'Elena', 4, undefined, { turnLimitSeconds: 60 }).room;
+    manager.addBot(code, 'p1', 'navigator');
+    manager.addBot(code, 'p1', 'strategist');
+    manager.startGame(code, 'p1');
+    let state = runUntilHostMainAction(runNext, code);
+    while (Object.values(state.players[0].resources).every((n) => n === 0)) {
+      state = runUntilHostMainAction(runNext, code);
+    }
+    const give = (['wood', 'brick', 'sheep', 'wheat', 'ore'] as const).find(
+      (r) => state.players[0].resources[r] > 0,
+    )!;
+    manager.handlePlayerAction(code, 'p1', {
+      type: TRADE_ACTION_TYPES.PROPOSE,
+      toPlayerId: null,
+      offering: hand({ [give]: 1 }),
+      requesting: hand({ [give === 'ore' ? 'wood' : 'ore']: 1 }),
+    });
+    const first = runNext(code)!.stateBySocketId.get('sock-1')!;
+    const second = runNext(code)!.stateBySocketId.get('sock-1')!;
+    for (const next of [first, second]) {
+      expect(next.activePlayerIndex).toBe(0);
+      expect(next.phase).toBe('MAIN_ACTION');
+    }
+    const offer = second.activeTradeOffer;
+    if (offer && !offer.isCounter) {
+      expect((offer.acceptedByPlayerIds?.length ?? 0) + offer.rejectedByPlayerIds.length).toBe(2);
+    }
   });
 });

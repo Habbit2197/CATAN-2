@@ -17,7 +17,6 @@ import type { BotActivity } from './components/hud/botActivity.ts';
 import {
   BotActivityPill,
   EventToasts,
-  LogRow,
   LogTicker,
   PhaseBar,
   StealFx,
@@ -26,6 +25,8 @@ import type { GameToast, PhaseInfo } from './components/hud/GameFeedback.tsx';
 import { GameIcon } from './components/hud/GameIcons.tsx';
 import { SoundToggle } from './components/hud/SoundToggle.tsx';
 import { ScoreBoard } from './components/hud/ScoreBoard.tsx';
+import { TurnClock } from './components/hud/TurnClock.tsx';
+import { VoyageLog } from './components/hud/VoyageLog.tsx';
 import { VictoryModal } from './components/hud/VictoryModal.tsx';
 import { getQuickTrades } from './components/hud/tradeSuggestions.ts';
 import { IntroSplash } from './components/menu/IntroSplash.tsx';
@@ -50,6 +51,7 @@ import {
   buyManeuverCard,
   canAfford,
   CITY_COST,
+  confirmPlayerTrade,
   counterPlayerTrade,
   createGameState,
   discardResources,
@@ -101,6 +103,7 @@ import type {
 } from './core/types.ts';
 import { useMultiplayerGame } from './hooks/useMultiplayerGame.ts';
 import type { MultiplayerGameAction } from './hooks/useMultiplayerGame.ts';
+import { evaluateAchievements, unlockAchievements } from './utils/achievements.ts';
 import { recordFinishedMatch } from './utils/playerStats.ts';
 import {
   initOceanAmbience,
@@ -157,6 +160,7 @@ const BUILD_ACTIONS: readonly BuildActionDef[] = [
 /** How long the dice spotlight lasts; matches the fade in `.board-fx-produce`. */
 const PRODUCTION_HIGHLIGHT_MS = 2400;
 const BOT_STEP_MS = 360;
+const ONLINE_ROLL_TIMEOUT_MS = 3000;
 /** Longer beat after a visible bot move, so its indicator can be read. */
 const BOT_STEP_AFTER_ACTIVITY_MS = 900;
 
@@ -251,6 +255,7 @@ function playActionSound(action: MultiplayerGameAction): void {
     case 'trade_bank':
     case 'redeem_tide':
     case TRADE_ACTION_TYPES.ACCEPT:
+    case TRADE_ACTION_TYPES.CONFIRM:
     case TRADE_ACTION_TYPES.PROPOSE:
     case TRADE_ACTION_TYPES.COUNTER:
       playTradeConfirm();
@@ -637,6 +642,7 @@ export function App() {
   const [isTradeOpen, setIsTradeOpen] = useState(false);
   const [counterPrefill, setCounterPrefill] = useState<CounterPrefill | null>(null);
   const [isLogOpen, setIsLogOpen] = useState(false);
+  const closeLog = useCallback(() => setIsLogOpen(false), []);
   const [isCardsOpen, setIsCardsOpen] = useState(false);
   const [isCaptainInfoOpen, setIsCaptainInfoOpen] = useState(false);
   const [isMuted, setIsMuted] = useState<boolean>(() => isSoundMuted());
@@ -657,7 +663,7 @@ export function App() {
     route: null,
     army: null,
   });
-  const prevLocalStateRef = useRef<GameState | null>(null);
+  const prevStateRef = useRef<GameState | null>(null);
   const botStepDelayRef = useRef(BOT_STEP_MS);
 
   useEffect(() => initOceanAmbience(), []);
@@ -724,6 +730,10 @@ export function App() {
       return;
     }
     lastSeenRollIdRef.current = latestRollId;
+    if (isOnline) {
+      // The server has answered: let the dice land
+      setIsRollingDice(false);
+    }
     if (latestRollTotal === 7) {
       playCorsairAlert();
     }
@@ -794,6 +804,25 @@ export function App() {
       matchId: isOnline ? `${onlineRoomCode}:${gameState.nextLogId}` : null,
     });
   }, [gameState, isOnline, onlinePlayerId, onlineRoomCode]);
+
+  // Nautical medals, for the same player as the record above
+  useEffect(() => {
+    if (!gameState) return;
+    const humans = gameState.players.filter((p) => !p.isBot);
+    const meId = isOnline ? onlinePlayerId : humans.length === 1 ? humans[0].id : null;
+    if (!meId) return;
+    const earned = evaluateAchievements(gameState, meId);
+    if (earned.length === 0) return;
+    const fresh = unlockAchievements(earned);
+    if (fresh.length === 0) return;
+    pushToast({
+      icon: 'trophy',
+      tone: 'title',
+      accent: '#e2c27a',
+      title: fresh.length === 1 ? 'Nueva medalla' : `${fresh.length} medallas nuevas`,
+      message: fresh.map((medal) => medal.name).join(' · '),
+    });
+  }, [gameState, isOnline, onlinePlayerId, pushToast]);
 
   // Corsair robbery: animate the stolen card between scoreboard chips
   const lastStealId = gameState?.lastSteal?.id ?? null;
@@ -936,12 +965,12 @@ export function App() {
   // Announce visible bot moves and give the player time to read them. Declared before
   // the bot loop below, which uses the delay set here.
   useEffect(() => {
-    const prev = prevLocalStateRef.current;
-    prevLocalStateRef.current = localGameState;
-    const activity = prev && localGameState ? describeBotActivity(prev, localGameState) : null;
+    const prev = prevStateRef.current;
+    prevStateRef.current = gameState;
+    const activity = prev && gameState ? describeBotActivity(prev, gameState) : null;
     botStepDelayRef.current = activity ? BOT_STEP_AFTER_ACTIVITY_MS : BOT_STEP_MS;
     if (activity) setBotActivity(activity);
-  }, [localGameState]);
+  }, [gameState]);
 
   // Automated AI Bot turn execution in Local Vs-Bots mode (pauses while trade offer open)
   useEffect(() => {
@@ -1074,6 +1103,8 @@ export function App() {
         return acceptPlayerTrade(prev, actingId);
       case TRADE_ACTION_TYPES.REJECT:
         return rejectPlayerTrade(prev, actingId);
+      case TRADE_ACTION_TYPES.CONFIRM:
+        return confirmPlayerTrade(prev, actingId, action.withPlayerId);
       case TRADE_ACTION_TYPES.COUNTER:
         return counterPlayerTrade(
           prev,
@@ -1135,8 +1166,16 @@ export function App() {
 
     rollTimerRef.current = window.setTimeout(() => {
       rollTimerRef.current = null;
-      setIsRollingDice(false);
       dispatchGameAction({ type: 'roll_dice' });
+      if (isOnline) {
+        // Keep the dice in the air until the result arrives, or give up if it does not
+        rollTimerRef.current = window.setTimeout(() => {
+          rollTimerRef.current = null;
+          setIsRollingDice(false);
+        }, ONLINE_ROLL_TIMEOUT_MS);
+      } else {
+        setIsRollingDice(false);
+      }
     }, 450);
   };
 
@@ -1678,23 +1717,10 @@ export function App() {
               setIsLogOpen((prev) => !prev);
             }}
             aria-expanded={isLogOpen}
-            aria-label="Historial de turnos"
-            title="Bitácora de turnos"
+            aria-label="Bitácora de la partida"
+            title="Bitácora"
           >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.1"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M12 8v4l3 3" />
-              <circle cx="12" cy="12" r="9" />
-            </svg>
+            <GameIcon name="scroll" size={17} />
             <span className="top-btn-label">Bitácora</span>
           </button>
 
@@ -1800,6 +1826,9 @@ export function App() {
                   </button>
                 )}
             </PhaseBar>
+            {isOnline && mp.connected && mp.turnDeadlineAt !== null && (
+              <TurnClock deadlineAt={mp.turnDeadlineAt} />
+            )}
           </div>
         </div>
 
@@ -1852,16 +1881,20 @@ export function App() {
             offer={gameState.activeTradeOffer}
             isOnline={isOnline}
             onlineViewerId={mp.playerId}
-            onAccept={(responderId) =>
-              dispatchGameAction({ type: TRADE_ACTION_TYPES.ACCEPT }, responderId)
+            onAccept={(responderId, offerId) =>
+              dispatchGameAction({ type: TRADE_ACTION_TYPES.ACCEPT, offerId }, responderId)
             }
-            onReject={(responderId) =>
-              dispatchGameAction({ type: TRADE_ACTION_TYPES.REJECT }, responderId)
+            onReject={(responderId, offerId) =>
+              dispatchGameAction({ type: TRADE_ACTION_TYPES.REJECT, offerId }, responderId)
+            }
+            onConfirm={(withPlayerId, offerId) =>
+              dispatchGameAction({ type: TRADE_ACTION_TYPES.CONFIRM, withPlayerId, offerId })
             }
             onStartCounter={(offer: TradeOffer, responderId: string) => {
               setCounterPrefill({
                 responderId,
                 toPlayerId: offer.fromPlayerId,
+                offerId: offer.id,
                 offering: offer.requesting,
                 requesting: offer.offering,
               });
@@ -1870,26 +1903,9 @@ export function App() {
           />
         )}
 
-        {/* Turn Log Drawer */}
+        {/* Parchment log */}
         {isLogOpen && (
-          <section className="turn-log-drawer" aria-label="Bitácora de travesía">
-            <div className="turn-log-header">
-              <h2>Bitácora de turnos</h2>
-              <button
-                type="button"
-                className="log-close-btn"
-                onClick={() => setIsLogOpen(false)}
-                aria-label="Cerrar historial"
-              >
-                <GameIcon name="close" size={16} />
-              </button>
-            </div>
-            <ul className="turn-log-list">
-              {gameState.logs.map((entry) => (
-                <LogRow key={entry.id} entry={entry} />
-              ))}
-            </ul>
-          </section>
+          <VoyageLog logs={gameState.logs} onClose={closeLog} />
         )}
       </main>
 
@@ -2165,6 +2181,7 @@ export function App() {
               dispatchGameAction(
                 {
                   type: TRADE_ACTION_TYPES.COUNTER,
+                  offerId: counterPrefill?.offerId,
                   offering,
                   requesting,
                 },
