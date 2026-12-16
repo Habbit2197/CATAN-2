@@ -399,11 +399,11 @@ function getRollOdds(hex: HexTile): number {
   return hex.isHidden ? 0 : getProbabilityPips(hex.numberToken);
 }
 
-/** Share of what a bot collects that ends up at the bank, and how much it values each card saved. */
+/** How much a bot values paying the bank with fewer cards. */
 const BANK_TRADE_WEIGHT = 3;
 /** The Teca that the first Astillero will spare in the routes still to come. */
 const SPARED_TIMBER_VALUE = 2.5;
-/** Pips that a sheltered tile keeps, weighed against the rolls in which no corsair comes. */
+/** Share of its production that a tile could lose to the corsair, and a fortress keeps. */
 const SHELTER_WEIGHT = 0.32;
 
 /** What each enclave would bring to a bot on that port, in pips. */

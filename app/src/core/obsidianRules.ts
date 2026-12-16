@@ -40,7 +40,7 @@ export const ENCLAVES: Readonly<Record<EnclaveType, EnclaveDef>> = {
 /** They follow one another in this order, over and over. */
 export const TIDE_CYCLE: readonly TideId[] = ['calm', 'trade_winds', 'volcanic_fever', 'blockade'];
 
-/** Turns that each tide lasts, counting those of every player. */
+/** Turns that each tide lasts, counting those of every player, unless the match sets its own. */
 export const TIDE_TURNS = 6;
 
 export const TIDES: Readonly<Record<TideId, { readonly name: string; readonly effect: string }>> = {
@@ -63,28 +63,35 @@ export function hasObsidianRules(state: Pick<GameState, 'ruleset'>): boolean {
   return state.ruleset === 'obsidian';
 }
 
+/** What the tide is worked out from. */
+type TideClock = Pick<GameState, 'ruleset' | 'turnSequence' | 'tideTurns'>;
+
+/** Turns that each tide lasts in this match. */
+export function getTideTurns(state: Pick<GameState, 'tideTurns'>): number {
+  return state.tideTurns ?? TIDE_TURNS;
+}
+
 export interface TideStatus {
   readonly current: TideId;
   readonly next: TideId;
-  /** Turns until the next tide, the current one included: from TIDE_TURNS down to 1. */
+  /** Turns until the next tide, the current one included: from getTideTurns down to 1. */
   readonly turnsLeft: number;
 }
 
-/** Worked out from the turn counter, so every client agrees. null in «Travesía Clásica». */
-export function getTideStatus(
-  state: Pick<GameState, 'ruleset' | 'turnSequence'>,
-): TideStatus | null {
-  if (!hasObsidianRules(state)) return null;
+/** Worked out from the turn counter, so every client agrees. null in a match without tides. */
+export function getTideStatus(state: TideClock): TideStatus | null {
+  const tideTurns = getTideTurns(state);
+  if (!hasObsidianRules(state) || tideTurns <= 0) return null;
   const elapsed = state.turnSequence - 1;
-  const at = Math.floor(elapsed / TIDE_TURNS);
+  const at = Math.floor(elapsed / tideTurns);
   return {
     current: TIDE_CYCLE[at % TIDE_CYCLE.length],
     next: TIDE_CYCLE[(at + 1) % TIDE_CYCLE.length],
-    turnsLeft: TIDE_TURNS - (elapsed % TIDE_TURNS),
+    turnsLeft: tideTurns - (elapsed % tideTurns),
   };
 }
 
-export function isTide(state: Pick<GameState, 'ruleset' | 'turnSequence'>, tide: TideId): boolean {
+export function isTide(state: TideClock, tide: TideId): boolean {
   return getTideStatus(state)?.current === tide;
 }
 
@@ -121,7 +128,7 @@ export function isCoastalHex(board: GameBoard, hexId: string): boolean {
 
 /** Cards that a building collects when `hex` comes up, with its enclave and the tide. */
 export function getProductionYield(
-  state: Pick<GameState, 'board' | 'ruleset' | 'turnSequence'>,
+  state: Pick<GameState, 'board'> & TideClock,
   hex: HexTile,
   building: Building,
 ): number {
@@ -134,7 +141,7 @@ export function getProductionYield(
 
 /** Roads and ships cost 1 Teca less with trade winds or a shipyard. Both together, no more. */
 export function isTimberSpared(
-  state: Pick<GameState, 'buildings' | 'ruleset' | 'turnSequence'>,
+  state: Pick<GameState, 'buildings'> & TideClock,
   playerId: string,
 ): boolean {
   return isTide(state, 'trade_winds') || hasEnclave(state, playerId, 'shipyard');

@@ -1,6 +1,15 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getVertexPips, isLandVertex } from '../core/hexMath.ts';
 import type { DiscoveryEvent, EnclaveType, GameBoard } from '../core/types.ts';
+import { useAmbience } from '../utils/ambience.ts';
+import {
+  EmberLayers,
+  FoamLayer,
+  NightDefs,
+  NightTile,
+  TorchLightLayer,
+  WindowGlow,
+} from './board/AtmosphereLayers.tsx';
 import { BIOME_PALETTE, BiomeDefs, BiomeTileFace } from './board/BiomeArt.tsx';
 import {
   City3D,
@@ -72,7 +81,12 @@ export interface HexBoardProps {
   readonly settlements?: Readonly<Record<string, PlacedBuilding>>;
   /** Cards that the building on a vertex collects from a tile that comes up. */
   readonly getYield?: (hexId: string, vertexId: string) => number;
+  /** Off behind the menus, where the board is only scenery. */
   readonly enableNavigation?: boolean;
+  /** Fiebre Volcánica: the volcanoes throw more embers. */
+  readonly isVolcanicFever?: boolean;
+  /** Adds the choice of day or night to the controls of the board. */
+  readonly onOpenAmbience?: () => void;
   /** Latest tiles cleared of fog: their mist lifts and their resource flies to the finder. */
   readonly discovery?: DiscoveryEvent | null;
   /** Spot recommended by the guided match. */
@@ -175,6 +189,11 @@ const SeaBaseLayer = memo(function SeaBaseLayer({ geo }: { readonly geo: BoardGe
           <stop offset="80%" stopColor="#163f56" />
           <stop offset="100%" stopColor="#0d2a3d" />
         </radialGradient>
+        <radialGradient id="ob-moonlight" cx="30%" cy="20%" r="52%">
+          <stop offset="0%" stopColor="#cfe0ff" stopOpacity="0.5" />
+          <stop offset="40%" stopColor="#7c9bd8" stopOpacity="0.16" />
+          <stop offset="100%" stopColor="#7c9bd8" stopOpacity="0" />
+        </radialGradient>
         <linearGradient id="ob-brass" x1="0" y1="0" x2="1" y2="1">
           <stop offset="0%" stopColor="#e2c27a" />
           <stop offset="30%" stopColor="#a8823e" />
@@ -207,6 +226,8 @@ const SeaBaseLayer = memo(function SeaBaseLayer({ geo }: { readonly geo: BoardGe
 
       {/* Ocean */}
       <circle r={r} fill="url(#ob-ocean)" />
+      {/* Moonlight: the stylesheet only lights it at night */}
+      <circle className="sea-moonlight" r={r} fill="url(#ob-moonlight)" opacity="0" />
       <circle r={r} fill="url(#ob-sea-ripples)" />
 
       {/* Chart graduation ring */}
@@ -338,7 +359,30 @@ const SwellLayer = memo(function SwellLayer({
   );
 });
 
-/** Island slab: shallow shoal, beach, cliff thickness and dark soil between tiles. */
+/** Shallows around each island, apart from it so that the foam breaks in between. */
+const ShoalLayer = memo(function ShoalLayer({
+  geo,
+  isNight,
+}: {
+  readonly geo: BoardGeometry;
+  readonly isNight: boolean;
+}) {
+  const size = geo.hexSize;
+  return (
+    <svg viewBox={geo.viewBox} className="board-layer board-layer-shoal" aria-hidden="true">
+      {/* Lagoons lie on their island; the open sea goes under shores and docks */}
+      {geo.isArchipelago && <TilesLayer geo={geo} isSea isNight={isNight} />}
+      {geo.coasts.map(({ path }) => (
+        <g key={path}>
+          <path className="coast-shoal" d={path} fill="#3f8f8c" stroke="#3f8f8c" strokeWidth={size * 0.62} strokeLinejoin="round" opacity="0.5" />
+          <path className="coast-shallow" d={path} fill="#5aa9a0" stroke="#5aa9a0" strokeWidth={size * 0.4} strokeLinejoin="round" opacity="0.55" />
+        </g>
+      ))}
+    </svg>
+  );
+});
+
+/** Island slab: beach, cliff thickness and dark soil between tiles. */
 const IslandBaseLayer = memo(function IslandBaseLayer({ geo }: { readonly geo: BoardGeometry }) {
   const size = geo.hexSize;
   const cliff = size * TILE_DEPTH * 1.4;
@@ -362,8 +406,6 @@ function IslandBase({
 }) {
   return (
     <g>
-      <path d={coast.path} fill="#3f8f8c" stroke="#3f8f8c" strokeWidth={size * 0.62} strokeLinejoin="round" opacity="0.5" />
-      <path d={coast.path} fill="#5aa9a0" stroke="#5aa9a0" strokeWidth={size * 0.4} strokeLinejoin="round" opacity="0.55" />
       <path
         d={coast.path}
         fill="none"
@@ -384,8 +426,8 @@ function IslandBase({
         transform={`translate(${size * SHADOW_VECTOR.x} ${cliff})`}
       />
       {/* Beach */}
-      <path d={coast.path} fill="#d8c08b" stroke="#d8c08b" strokeWidth={size * 0.2} strokeLinejoin="round" />
-      <path d={coast.path} fill="none" stroke="#f3e5bd" strokeWidth={size * 0.05} strokeLinejoin="round" transform={scaleCoast(coast, 1.012)} />
+      <path className="coast-beach" d={coast.path} fill="#d8c08b" stroke="#d8c08b" strokeWidth={size * 0.2} strokeLinejoin="round" />
+      <path className="coast-rim" d={coast.path} fill="none" stroke="#f3e5bd" strokeWidth={size * 0.05} strokeLinejoin="round" transform={scaleCoast(coast, 1.012)} />
       {/* Dark soil visible in the seams between raised tiles (ambient occlusion) */}
       <path d={coast.path} fill="#2a1d12" />
     </g>
@@ -402,7 +444,15 @@ const PortsLayer = memo(function PortsLayer({ geo }: { readonly geo: BoardGeomet
   );
 });
 
-const TileView = memo(function TileView({ hex, hexSize }: { readonly hex: HexGeo; readonly hexSize: number }) {
+const TileView = memo(function TileView({
+  hex,
+  hexSize,
+  isNight,
+}: {
+  readonly hex: HexGeo;
+  readonly hexSize: number;
+  readonly isNight: boolean;
+}) {
   const top = insetCorners(hex, TILE_INSET);
   const depth = hexSize * TILE_DEPTH * 0.6;
   const pal = BIOME_PALETTE[hex.surface === 'fog' || hex.isIslet ? 'ore' : hex.terrain];
@@ -429,6 +479,13 @@ const TileView = memo(function TileView({ hex, hexSize }: { readonly hex: HexGeo
       />
       <polygon points={pointsToString(wallRight)} fill={pal.wallShade} />
       <polygon points={pointsToString(wallLeft)} fill={pal.wallLit} />
+      {isNight && (
+        <path
+          d={`M${pointsToString(wallRight)}Z M${pointsToString(wallLeft)}Z`}
+          fill="#0a1436"
+          opacity="0.5"
+        />
+      )}
       <polyline
         points={pointsToString([drop(top[1]), drop(top[2]), drop(top[3]), drop(top[4]), drop(top[5])])}
         fill="none"
@@ -444,6 +501,7 @@ const TileView = memo(function TileView({ hex, hexSize }: { readonly hex: HexGeo
         ) : (
           <BiomeTileFace terrain={hex.terrain} flip={hex.variant === 1} />
         )}
+        {isNight && <NightTile hex={hex} />}
         {hex.isRich && <RichPlaque />}
       </g>
       {hex.token !== null && (
@@ -458,16 +516,18 @@ const TileView = memo(function TileView({ hex, hexSize }: { readonly hex: HexGeo
 const TilesLayer = memo(function TilesLayer({
   geo,
   isSea,
+  isNight,
 }: {
   readonly geo: BoardGeometry;
   readonly isSea: boolean;
+  readonly isNight: boolean;
 }) {
   return (
     <g pointerEvents="none" opacity={isSea && geo.isArchipelago ? 0.72 : undefined}>
       {geo.hexes
         .filter((hex) => (hex.surface === 'sea') === isSea)
         .map((hex) => (
-          <TileView key={hex.id} hex={hex} hexSize={geo.hexSize} />
+          <TileView key={hex.id} hex={hex} hexSize={geo.hexSize} isNight={isNight} />
         ))}
     </g>
   );
@@ -674,6 +734,8 @@ export function HexBoard({
   settlements = EMPTY_BUILDINGS,
   getYield = NO_YIELD,
   enableNavigation = true,
+  isVolcanicFever = false,
+  onOpenAmbience,
   discovery = null,
   guide = null,
   viewerPlayerId = null,
@@ -682,6 +744,7 @@ export function HexBoard({
   onSelectElement,
   onHoverElement,
 }: HexBoardProps) {
+  const isNight = useAmbience() === 'night';
   const [hovered, setHovered] = useState<BoardSelection | null>(null);
   const [transform, setTransform] = useState<ViewportTransform>({ x: 0, y: 0, scale: 1 });
   const [isDragging, setIsDragging] = useState(false);
@@ -1073,6 +1136,11 @@ export function HexBoard({
   );
 
   const robberHex = geo.hexById[board.robberHexId];
+  // Asleep under the corsair, and unknown in the fog
+  const volcanoKey = geo.hexes
+    .filter((hex) => hex.terrain === 'ore' && hex.surface === 'land' && hex.id !== board.robberHexId)
+    .map((hex) => hex.id)
+    .join(' ');
   const pirateHex = board.pirateHexId ? geo.hexById[board.pirateHexId] : undefined;
 
   // Hover preview in build mode (desktop); an explicit ghost (pending confirm) wins.
@@ -1146,6 +1214,9 @@ export function HexBoard({
             <WaveletLayer geo={geo} />
             <SwellLayer geo={geo} phase={0} />
             <SwellLayer geo={geo} phase={1} />
+            <ShoalLayer geo={geo} isNight={isNight} />
+            <FoamLayer geo={geo} phase={0} />
+            {enableNavigation && <FoamLayer geo={geo} phase={1} />}
 
             <svg
               ref={mainSvgRef}
@@ -1159,14 +1230,13 @@ export function HexBoard({
                 <BiomeDefs />
                 <PieceDefs />
                 <ScenarioDefs />
+                {isNight && <NightDefs />}
               </defs>
 
-              {/* Lagoons lie on their island; the open sea goes under shores and docks */}
-              {geo.isArchipelago && <TilesLayer geo={geo} isSea />}
               <IslandBaseLayer geo={geo} />
               <PortsLayer geo={geo} />
-              {!geo.isArchipelago && <TilesLayer geo={geo} isSea />}
-              <TilesLayer geo={geo} isSea={false} />
+              {!geo.isArchipelago && <TilesLayer geo={geo} isSea isNight={isNight} />}
+              <TilesLayer geo={geo} isSea={false} isNight={isNight} />
 
               {/* Waters closed by the Buque Corsario */}
               {pirateHex && (
@@ -1298,6 +1368,7 @@ export function HexBoard({
               <g>
                 {buildingPieces.map(({ vertexId, building, pos }) => (
                   <g key={`${vertexId}:${building.isCity ? 'c' : 's'}`} transform={`translate(${pos.x} ${pos.y})`}>
+                    {isNight && <WindowGlow hexSize={hexSize} />}
                     {building.enclave ? (
                       <Enclave3D enclave={building.enclave} color={building.color} hexSize={hexSize} />
                     ) : building.isCity ? (
@@ -1344,6 +1415,9 @@ export function HexBoard({
                 onPick={handlePick}
               />
             </svg>
+
+            {isNight && <TorchLightLayer geo={geo} />}
+            {enableNavigation && <EmberLayers geo={geo} volcanoKey={volcanoKey} isFever={isVolcanicFever} />}
 
             {liftedFog && (
               <svg key={`fog-${liftedFog.id}`} viewBox={geo.viewBox} className="board-layer board-fx-fog" aria-hidden="true">
@@ -1498,6 +1572,18 @@ export function HexBoard({
 
       {enableNavigation && (
         <div className="board-zoom-controls" role="group" aria-label="Controles del tablero">
+          {onOpenAmbience && (
+            <button
+              type="button"
+              className="zoom-btn ambience-btn"
+              onClick={onOpenAmbience}
+              aria-haspopup="dialog"
+              aria-label={`Ambiente: ${isNight ? 'Noche de Obsidiana' : 'Día en el Archipiélago'}`}
+              title="Ambiente"
+            >
+              <GameIcon name={isNight ? 'moon' : 'sun'} size={18} />
+            </button>
+          )}
           <button
             type="button"
             className={`zoom-btn ${showPips ? 'is-active' : ''}`}

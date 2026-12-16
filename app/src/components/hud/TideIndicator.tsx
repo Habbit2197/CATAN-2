@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { TIDE_CYCLE, TIDE_TURNS, TIDES } from '../../core/obsidianRules.ts';
+import { TIDE_CYCLE, TIDES } from '../../core/obsidianRules.ts';
 import type { TideStatus } from '../../core/obsidianRules.ts';
 import { GameIcon } from './GameIcons.tsx';
 import { TIDE_ICONS } from './tideIcons.ts';
@@ -32,9 +32,11 @@ export function TideIndicator({
 /** The whole cycle, with what each tide does. */
 export function TideSheet({
   tide: { current, next, turnsLeft },
+  tideTurns,
   onClose,
 }: {
   readonly tide: TideStatus;
+  readonly tideTurns: number;
   readonly onClose: () => void;
 }) {
   useEffect(() => {
@@ -67,7 +69,7 @@ export function TideSheet({
           </button>
         </div>
         <p className="modal-desc">
-          La marea cambia cada {TIDE_TURNS} turnos, contando los de todos.{' '}
+          La marea cambia cada {tideTurns} turnos, contando los de todos.{' '}
           {turnsLeft === 1 ? 'Queda 1 turno' : `Quedan ${turnsLeft} turnos`} para {TIDES[next].name}.
         </p>
         <ol className="tide-cycle">

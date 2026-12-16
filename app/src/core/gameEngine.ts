@@ -12,13 +12,13 @@ import {
   ENCLAVES,
   getProductionYield,
   getTideStatus,
+  getTideTurns,
   hasEnclave,
   hasObsidianRules,
   isHexBlockedByRobber,
   isHexFortified,
   isTide,
   isTimberSpared,
-  TIDE_TURNS,
   TIDES,
 } from './obsidianRules.ts';
 import {
@@ -561,7 +561,7 @@ function updatePlayer(
   );
 }
 
-function checkDistanceRule(
+export function checkDistanceRule(
   board: GameBoard,
   buildings: Readonly<Record<string, Building>>,
   vertexId: string,
@@ -983,19 +983,9 @@ function moveRobberOnBoard(board: GameBoard, targetHexId: string): GameBoard {
   };
 }
 
-function applyVictoryCheck(state: GameState): GameState {
-  // Nobody wins between turns: points from the special build count once their turn begins.
-  if (state.phase === 'SPECIAL_BUILD') {
-    return state;
-  }
-  const active = getActivePlayer(state);
-  const totalVp = getSide(state, active).reduce((sum, p) => sum + getEffectiveVictoryPoints(p), 0);
-  if (totalVp < state.victoryTarget) {
-    return state;
-  }
-
-  // Reveal all hidden VP maneuver cards at GAME_OVER
-  const revealedPlayers = state.players.map((p) => {
+/** Closes the match for `winnerId`, turning every hidden VP card face up. */
+export function endMatch(state: GameState, winnerId: string, message: string): GameState {
+  const players = state.players.map((p) => {
     const hidden = getHiddenVictoryPoints(p);
     return hidden > 0
       ? {
@@ -1007,26 +997,37 @@ function applyVictoryCheck(state: GameState): GameState {
         }
       : p;
   });
-
-  const winner = revealedPlayers[state.activePlayerIndex];
-  const logUpdate = appendLog(
-    state,
-    winner,
-    winner.teamId
-      ? `¡El ${TEAMS[winner.teamId].name} suma ${totalVp} PV y gana la partida!`
-      : `¡${winner.name} alcanza ${winner.victoryPoints} PV y gana la partida!`,
-    'GAME_OVER',
-  );
+  const winner = players.find((p) => p.id === winnerId)!;
   return {
     ...state,
-    players: revealedPlayers,
+    players,
     phase: 'GAME_OVER',
-    winnerId: winner.id,
+    winnerId,
     ...(winner.teamId ? { winnerTeamId: winner.teamId } : {}),
     freeRoadsRemaining: 0,
     activeTradeOffer: null,
-    ...logUpdate,
+    ...appendLog(state, winner, message, 'GAME_OVER'),
   };
+}
+
+function applyVictoryCheck(state: GameState): GameState {
+  // Nobody wins between turns: points from the special build count once their turn begins.
+  if (state.phase === 'SPECIAL_BUILD') {
+    return state;
+  }
+  const active = getActivePlayer(state);
+  const totalVp = getSide(state, active).reduce((sum, p) => sum + getEffectiveVictoryPoints(p), 0);
+  if (totalVp < state.victoryTarget) {
+    return state;
+  }
+
+  return endMatch(
+    state,
+    active.id,
+    active.teamId
+      ? `¡El ${TEAMS[active.teamId].name} suma ${totalVp} PV y gana la partida!`
+      : `¡${active.name} alcanza ${totalVp} PV y gana la partida!`,
+  );
 }
 
 /** Turn order and target of a match; teams alternate and bring a target of their own. */
@@ -1050,6 +1051,7 @@ function seatPlayers(
 /**
  * Creates a fresh local or multiplayer game state for 2 to 6 players starting in SETUP_ROUND_1.
  * Players with a `teamId` play «Alianzas»: their number sets the target, not `victoryTarget`.
+ * `tideTurns` gives the tides another pace (see GameState).
  */
 export function createGameState(
   board: GameBoard,
@@ -1057,6 +1059,7 @@ export function createGameState(
   victoryTarget: number = VICTORY_POINTS_TARGET,
   rng: () => number = Math.random,
   ruleset: Ruleset = 'classic',
+  tideTurns?: number,
 ): GameState {
   if (playerConfigs.length < 2 || playerConfigs.length > MAX_PLAYERS) {
     throw new Error(`La partida requiere entre 2 y ${MAX_PLAYERS} jugadores.`);
@@ -1097,6 +1100,7 @@ export function createGameState(
   return {
     board,
     ...(ruleset === 'obsidian' ? { ruleset } : {}),
+    ...(tideTurns !== undefined ? { tideTurns } : {}),
     players,
     activePlayerIndex: 0,
     phase: 'SETUP_ROUND_1',
@@ -3185,7 +3189,7 @@ function startNextTurn(state: GameState, turnOwnerIndex: number, message: string
   );
   const tide = getTideStatus({ ...state, turnSequence: nextSequence });
   const logUpdate =
-    tide?.turnsLeft === TIDE_TURNS
+    tide?.turnsLeft === getTideTurns(state)
       ? appendLog(
           { ...state, ...turnLog },
           nextPlayer,

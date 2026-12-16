@@ -9,6 +9,8 @@
 
 import { Capacitor } from '@capacitor/core';
 import { Haptics, ImpactStyle, NotificationType } from '@capacitor/haptics';
+import { getMusicNotes, STEP_SECONDS, STEPS_PER_BAR } from './adaptiveMusic.ts';
+import type { MusicNote, MusicTension } from './adaptiveMusic.ts';
 
 const MUTE_STORAGE_KEY = 'catan-audio-muted-v1';
 const MASTER_VOLUME = 0.5;
@@ -49,6 +51,7 @@ export function setSoundMuted(muted: boolean): void {
   }
   if (muted) {
     stopOceanAmbience();
+    silenceMusic();
   } else {
     startOceanAmbience();
   }
@@ -399,6 +402,8 @@ interface NoiseOptions {
   readonly volume: number;
   readonly attackSec?: number;
   readonly durationSec: number;
+  /** The master bus unless told otherwise. */
+  readonly destination?: AudioNode;
 }
 
 /** Filtered noise burst (knocks, swishes, whooshes). */
@@ -430,7 +435,7 @@ function scheduleNoise(
 
   noise.connect(filter);
   filter.connect(gain);
-  gain.connect(out(ctx));
+  gain.connect(opts.destination ?? out(ctx));
   releaseOnEnd(noise, filter, gain);
 
   // Random read offset so repeated bursts never sound identical
@@ -486,6 +491,7 @@ function scheduleThump(
   freqHz: number,
   volume: number,
   durationSec: number,
+  destination: AudioNode = out(ctx),
 ): void {
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
@@ -499,7 +505,7 @@ function scheduleThump(
   gain.gain.exponentialRampToValueAtTime(0.0001, startTime + durationSec);
 
   osc.connect(gain);
-  gain.connect(out(ctx));
+  gain.connect(destination);
   releaseOnEnd(osc, gain);
 
   osc.start(startTime);
@@ -507,6 +513,7 @@ function scheduleThump(
 }
 
 interface ToneOptions {
+  readonly destination?: AudioNode;
   readonly attackSec?: number;
   readonly freqEndHz?: number;
   readonly lowpassHz?: number;
@@ -550,7 +557,7 @@ function scheduleTone(
     releaseOnEnd(osc, gain);
   }
   head.connect(gain);
-  gain.connect(out(ctx));
+  gain.connect(opts.destination ?? out(ctx));
 
   osc.start(startTime);
   osc.stop(startTime + durationSec + 0.02);
@@ -659,6 +666,140 @@ function scheduleStoneClack(
     durationSec: 0.09,
   });
   scheduleThump(ctx, startTime, 95, volume * 0.9, 0.16);
+}
+
+// ---------------------------------------------------------------------------
+// Adaptive music: a small sequencer for the score in adaptiveMusic.ts
+// ---------------------------------------------------------------------------
+
+/** Under the effects, so that dice and coins always come through. */
+const MUSIC_VOLUME = 0.6;
+const MUSIC_FADE_IN_SEC = 4;
+/** Notes are booked this far ahead, and the clock looks for more every MUSIC_TICK_MS. */
+const MUSIC_LOOKAHEAD_SEC = 0.6;
+const MUSIC_TICK_MS = 150;
+
+/** What the match asks for; null outside one. */
+let wantedTension: MusicTension | null = null;
+/** What sounds now: it catches up at the start of each bar. */
+let playedTension: MusicTension = 'exploration';
+let musicBus: GainNode | null = null;
+let musicTimer: ReturnType<typeof setInterval> | null = null;
+let musicStep = 0;
+let nextStepAt = 0;
+
+function playMusicNote(
+  ctx: AudioContext,
+  destination: AudioNode,
+  at: number,
+  { voice, pitch = 0, steps, accent }: MusicNote,
+): void {
+  const freqHz = 440 * 2 ** ((pitch - 69) / 12);
+  const durationSec = steps * STEP_SECONDS[playedTension];
+  switch (voice) {
+    case 'pad':
+      // Outlasts its bar, so that each chord melts into the next
+      scheduleTone(ctx, at, freqHz, durationSec * 1.5, 0.035, 'triangle', {
+        attackSec: durationSec * 0.35,
+        lowpassHz: 900,
+        destination,
+      });
+      break;
+    case 'lead':
+      scheduleTone(ctx, at, freqHz, durationSec + 0.9, 0.06 * accent, 'sine', { attackSec: 0.03, destination });
+      scheduleTone(ctx, at, freqHz * 2, durationSec * 0.6, 0.014 * accent, 'sine', { attackSec: 0.01, destination });
+      break;
+    case 'bass':
+      scheduleTone(ctx, at, freqHz, durationSec, 0.1 * accent, 'triangle', {
+        attackSec: 0.02,
+        lowpassHz: 420,
+        destination,
+      });
+      break;
+    case 'ostinato':
+      scheduleTone(ctx, at, freqHz, durationSec * 1.4, 0.034 * accent, 'triangle', {
+        attackSec: 0.006,
+        lowpassHz: 2200,
+        destination,
+      });
+      break;
+    case 'brass':
+      scheduleTone(ctx, at, freqHz, durationSec, 0.04 * accent, 'sawtooth', {
+        attackSec: 0.25,
+        lowpassHz: 620,
+        destination,
+      });
+      break;
+    case 'pulse':
+      scheduleThump(ctx, at, 82, 0.2 * accent, 0.2, destination);
+      break;
+    case 'shaker':
+      scheduleNoise(ctx, at, {
+        filter: 'highpass',
+        freqHz: 5200,
+        q: 0.6,
+        volume: 0.02 * accent,
+        attackSec: 0.012,
+        durationSec: 0.07,
+        destination,
+      });
+      break;
+  }
+}
+
+function advanceMusic(): void {
+  const ctx = audioCtx;
+  // Waits for the gesture that unlocks the audio instead of asking for it: see initOceanAmbience
+  if (!ctx || wantedTension === null || mutedState || document.hidden || ctx.state !== 'running') return;
+  try {
+    const now = ctx.currentTime;
+    if (!musicBus) {
+      musicBus = ctx.createGain();
+      musicBus.gain.setValueAtTime(0, now);
+      musicBus.gain.linearRampToValueAtTime(MUSIC_VOLUME, now + MUSIC_FADE_IN_SEC);
+      musicBus.connect(out(ctx));
+      musicStep = 0;
+      nextStepAt = now + 0.1;
+    }
+    // After a stall the missed notes are dropped, not played all at once
+    if (nextStepAt < now) nextStepAt = now + 0.05;
+    while (nextStepAt < now + MUSIC_LOOKAHEAD_SEC) {
+      if (musicStep % STEPS_PER_BAR === 0) playedTension = wantedTension;
+      for (const note of getMusicNotes(playedTension, musicStep)) {
+        playMusicNote(ctx, musicBus, nextStepAt, note);
+      }
+      nextStepAt += STEP_SECONDS[playedTension];
+      musicStep += 1;
+    }
+  } catch {
+    // Music is decorative: never let it break the game
+  }
+}
+
+/** Fades out whatever sounds, notes already booked included. */
+function silenceMusic(fadeSec: number = 0.06): void {
+  if (!musicBus || !audioCtx) return;
+  const bus = musicBus;
+  musicBus = null;
+  const now = audioCtx.currentTime;
+  const level = bus.gain.value;
+  bus.gain.cancelScheduledValues(now);
+  bus.gain.setValueAtTime(level, now);
+  bus.gain.setTargetAtTime(0, now, fadeSec);
+  // The longest pad already booked outlives the fade
+  setTimeout(() => bus.disconnect(), 8000);
+}
+
+/** Follows the match: the new intensity comes in with the next bar. null ends the music. */
+export function setMusicTension(tension: MusicTension | null): void {
+  wantedTension = tension;
+  if (tension === null) {
+    if (musicTimer !== null) clearInterval(musicTimer);
+    musicTimer = null;
+    silenceMusic(0.6);
+  } else {
+    musicTimer ??= setInterval(advanceMusic, MUSIC_TICK_MS);
+  }
 }
 
 // ---------------------------------------------------------------------------

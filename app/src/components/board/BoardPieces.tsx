@@ -387,7 +387,7 @@ export const Settlement3D = memo(function Settlement3D({
         <polygon points="-9,4 0,8 0,1 -9,-3" fill="#fff" opacity="0.1" />
         {/* Door + window glow */}
         <path d="M-5.6 6.4 L-5.6 3 Q-4.4 1.8 -3.2 3 L-3.2 7.3 Z" fill="#1a0f07" opacity="0.8" />
-        <rect x="3.2" y="0.6" width="2.4" height="2.4" fill="#ffd98a" opacity="0.85" transform="skewY(-24)" />
+        <rect className="piece-window" x="3.2" y="0.6" width="2.4" height="2.4" fill="#ffd98a" opacity="0.85" transform="skewY(-24)" />
         {/* Roof: lit slope + shaded slope */}
         <polygon points="-10.2,-3 -3.2,-12 0.8,-10.4 0,1" fill={color} />
         <polygon points="-10.2,-3 -3.2,-12 0.8,-10.4 0,1" fill="url(#ob-gloss)" />
@@ -429,7 +429,7 @@ export const City3D = memo(function City3D({
         <polygon points="-5,-9 7,-5 13,-3" fill="#000" opacity="0.18" />
         {/* Windows */}
         {[-9, -5.4].map((x) => (
-          <rect key={x} x={x} y="4" width="2" height="2.6" fill="#ffd98a" opacity="0.9" transform="skewY(21)" />
+          <rect key={x} className="piece-window" x={x} y="4" width="2" height="2.6" fill="#ffd98a" opacity="0.9" transform="skewY(21)" />
         ))}
         {/* Tower */}
         <polygon points="-3,-1 3,-3.4 3,-17 -3,-14.6" fill={color} />
@@ -438,7 +438,7 @@ export const City3D = memo(function City3D({
         <polygon points="3,-3.4 6.5,-1.6 6.5,-15.2 3,-17" fill="#000" opacity="0.38" />
         {/* Crenellations */}
         <path d="M-3 -14.6 L-3 -16.6 L-1.2 -17.3 L-1.2 -15.3 L0.6 -16 L0.6 -18 L3 -19 L3 -17 L6.5 -15.2 L6.5 -17.2" fill="none" stroke={color} strokeWidth="1.6" strokeLinejoin="round" />
-        <rect x="-0.8" y="-11" width="1.8" height="2.6" fill="#ffd98a" opacity="0.9" transform="skewY(-21)" />
+        <rect className="piece-window" x="-0.8" y="-11" width="1.8" height="2.6" fill="#ffd98a" opacity="0.9" transform="skewY(-21)" />
         {/* Banner in the player colour */}
         <line x1="1.8" y1="-18.6" x2="1.8" y2="-27" stroke="#2a1a0e" strokeWidth="0.9" />
         <path d="M1.8 -27 L9 -25.3 L1.8 -23.4 Z" fill={color} stroke="#0b0f17" strokeWidth="0.5" />
@@ -457,11 +457,11 @@ function MarketArt({ color }: { readonly color: string }) {
       <polygon points="1,11 14,5 14,-4 1,1" fill="#000" opacity="0.38" />
       <polygon points="-13,5 1,11 1,1 -13,-5" fill={color} />
       {/* Open stall with its goods */}
-      <polygon points="-11,4.800 -1,9 -1,4.500 -11,0.300" fill="#1a0f07" opacity="0.85" />
+      <polygon className="piece-window is-dim" points="-11,4.800 -1,9 -1,4.500 -11,0.300" fill="#1a0f07" opacity="0.85" />
       {[['-9', '3.700', '#e0a53a'], ['-6', '5', '#c23845'], ['-3', '6.200', '#5f9e6e']].map(([cx, cy, fill]) => (
         <circle key={cx} cx={cx} cy={cy} r="1.500" fill={fill} />
       ))}
-      <rect x="5" y="3.800" width="5" height="3" fill="#ffd98a" opacity="0.85" transform="skewY(-24) translate(0 2.500)" />
+      <rect className="piece-window" x="5" y="3.800" width="5" height="3" fill="#ffd98a" opacity="0.85" transform="skewY(-24) translate(0 2.500)" />
       {/* Roof */}
       <polygon points="-13,-5 -4,-13 14,-4 1,1" fill={color} />
       <polygon points="-13,-5 -4,-13 14,-4 1,1" fill="url(#ob-gloss)" />
@@ -493,7 +493,7 @@ function FortressArt({ color }: { readonly color: string }) {
       <polygon points="-5,4 0,6 0,-14 -5,-16" fill="#b9ab90" />
       <polygon points="0,6 5,4 5,-16 0,-14" fill="#6f6552" />
       <path d="M-6 -15V-20L-3.800 -19.200V-17.500L-1.600 -16.700V-18.500L0 -17.900L1.600 -18.500V-16.700L3.800 -17.500V-19.200L6 -20V-15L0 -12.600Z" fill={color} stroke="#0b0f17" strokeWidth="0.700" strokeLinejoin="round" />
-      <path d="M-2.500 -9.500V-6" stroke="#1a0f07" strokeWidth="1.300" strokeLinecap="round" />
+      <path className="piece-loophole" d="M-2.500 -9.500V-6" stroke="#1a0f07" strokeWidth="1.300" strokeLinecap="round" />
       <path d="M-5 4 0 6 5 4V-15 M-5 4V-15" fill="none" stroke="#0b0f17" strokeWidth="0.800" strokeLinejoin="round" />
     </g>
   );
@@ -525,7 +525,7 @@ function ShipyardArt({ color }: { readonly color: string }) {
       <polygon points="-5,-2.800 -1,-11 2,-5.500" fill={color} />
       <polygon points="-5,-2.800 -1,-11 2,-5.500" fill="#000" opacity="0.3" />
       <path d="M-15 -7 L-9 -14 L-1 -11 L2 -5.500 L1 4.500 L-5 7 L-14 3 Z" fill="none" stroke="#0b0f17" strokeWidth="0.900" strokeLinejoin="round" opacity="0.8" />
-      <polygon points="-12,3.800 -8,5.600 -8,0 -12,-1.800" fill="#1a0f07" opacity="0.8" />
+      <polygon className="piece-window" points="-12,3.800 -8,5.600 -8,0 -12,-1.800" fill="#1a0f07" opacity="0.8" />
       {/* Crane */}
       <path d="M11 4V-22 M11 -22L-1 -17 M11 -15L4 -19" stroke="#0b0f17" strokeWidth="3.200" strokeLinecap="round" />
       <path d="M11 4V-22 M11 -22L-1 -17 M11 -15L4 -19" stroke="#a8743f" strokeWidth="1.800" strokeLinecap="round" />

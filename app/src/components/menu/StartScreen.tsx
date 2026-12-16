@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { BOT_LEVELS } from '../../core/botPlayer.ts';
+import type { CampaignChapterId } from '../../core/campaign.ts';
 import { CAPTAIN_ORDER, getCaptainDef, STARTER_CAPTAINS } from '../../core/captains.ts';
 import type { CaptainId } from '../../core/captains.ts';
 import { SEAT_PRESETS } from '../../core/gameEngine.ts';
@@ -27,7 +28,7 @@ import { GameIcon } from '../hud/GameIcons.tsx';
 import type { GameIconName } from '../hud/GameIcons.tsx';
 import { GameOptionsPicker } from '../hud/GameOptionsPicker.tsx';
 import { SoundToggle } from '../hud/SoundToggle.tsx';
-import { HowToPlayModal, LazyPanel, MedalsModal } from '../lazyPanels.tsx';
+import { CampaignModal, HowToPlayModal, LazyPanel, MedalsModal } from '../lazyPanels.tsx';
 import { CaptainPicker } from './CaptainPicker.tsx';
 import { ConnectionStatus } from './ConnectionStatus.tsx';
 import { InviteButton } from './InviteButton.tsx';
@@ -684,6 +685,8 @@ export function StartScreen({
   onToggleMute,
   onStartLocal,
   onStartGuided,
+  onStartCampaign,
+  campaignCaptainId,
   inviteCode,
   onInviteDismissed,
 }: {
@@ -692,6 +695,9 @@ export function StartScreen({
   readonly onToggleMute: () => void;
   readonly onStartLocal: (players: readonly PlayerConfig[], options: GameOptions) => void;
   readonly onStartGuided: () => void;
+  readonly onStartCampaign: (chapterId: CampaignChapterId, captainId: CaptainId) => void;
+  /** Captain of the chapter just left, to come back to the campaign. null from anywhere else. */
+  readonly campaignCaptainId: CaptainId | null;
   /** Room of the invitation link that opened the app. */
   readonly inviteCode: string | null;
   readonly onInviteDismissed: () => void;
@@ -701,6 +707,7 @@ export function StartScreen({
   const [view, setView] = useState<View>(inviteCode ? 'online' : 'menu');
   const [isGuideOpen, setIsGuideOpen] = useState(false);
   const [isMedalsOpen, setIsMedalsOpen] = useState(false);
+  const [isCampaignOpen, setIsCampaignOpen] = useState(campaignCaptainId !== null);
 
   const go = (next: View) => {
     playUiTap();
@@ -767,6 +774,20 @@ export function StartScreen({
               </span>
             </button>
           )}
+          <button
+            type="button"
+            className="menu-entry"
+            onClick={() => {
+              playUiTap();
+              setIsCampaignOpen(true);
+            }}
+          >
+            <GameIcon name="volcano" size={24} />
+            <span>
+              <strong>Campaña</strong>
+              <small>La Travesía de Obsidiana, en seis capítulos</small>
+            </span>
+          </button>
           {MENU_ENTRIES.map((entry) => (
             <button key={entry.view} type="button" className="menu-entry" onClick={() => go(entry.view)}>
               <GameIcon name={entry.icon} size={24} />
@@ -822,6 +843,15 @@ export function StartScreen({
       {isGuideOpen && (
         <LazyPanel>
           <HowToPlayModal onClose={() => setIsGuideOpen(false)} onStartGuided={onStartGuided} />
+        </LazyPanel>
+      )}
+      {isCampaignOpen && (
+        <LazyPanel>
+          <CampaignModal
+            initialCaptainId={campaignCaptainId}
+            onStart={onStartCampaign}
+            onClose={() => setIsCampaignOpen(false)}
+          />
         </LazyPanel>
       )}
       {isMedalsOpen && (

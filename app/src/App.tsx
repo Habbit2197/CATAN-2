@@ -36,7 +36,7 @@ import { findPlayedCard } from './components/hud/playedCard.ts';
 import type { PlayedCard } from './components/hud/playedCard.ts';
 import { ReactionBubble, ReactionPicker } from './components/hud/Reactions.tsx';
 import { TutorialCoach } from './components/hud/TutorialCoach.tsx';
-import { LazyPanel, VictoryModal, VoyageLog } from './components/lazyPanels.tsx';
+import { AmbienceSheet, LazyPanel, VictoryModal, VoyageLog } from './components/lazyPanels.tsx';
 import { getQuickTrades } from './components/hud/tradeSuggestions.ts';
 import { IntroSplash } from './components/menu/IntroSplash.tsx';
 import { StartScreen } from './components/menu/StartScreen.tsx';
@@ -53,7 +53,18 @@ import {
   respondBotToTradeOffer,
   stepBot,
 } from './core/botPlayer.ts';
+import {
+  completeChapter,
+  createCampaignGame,
+  getCampaignChapter,
+  getChapterNumber,
+  getNextChapter,
+  isCampaignComplete,
+  settleStalledChapter,
+} from './core/campaign.ts';
+import type { CampaignChapterId, CampaignProgress } from './core/campaign.ts';
 import { CAPTAINS, getCaptainDef } from './core/captains.ts';
+import type { CaptainId } from './core/captains.ts';
 import {
   acceptPlayerTrade,
   buildCity,
@@ -120,6 +131,7 @@ import { generateBoard, getBoardSizeOf } from './core/hexMath.ts';
 import {
   getProductionYield,
   getTideStatus,
+  getTideTurns,
   hasObsidianRules,
   TIDES,
 } from './core/obsidianRules.ts';
@@ -138,6 +150,8 @@ import type { MultiplayerGameAction } from './hooks/useMultiplayerGame.ts';
 import { isAllianceMatch } from './core/teams.ts';
 import { evaluateAchievements, getCaptainUnlockedBy, unlockAchievements } from './utils/achievements.ts';
 import { clearInviteFromUrl, readInviteCode } from './utils/invite.ts';
+import { getMusicTension } from './utils/adaptiveMusic.ts';
+import { readCampaignProgress, recordChapterWin } from './utils/campaignProgress.ts';
 import { recordFinishedMatch } from './utils/playerStats.ts';
 import { createTutorialGame, getTutorialDice, getTutorialHint, NEW_TUTORIAL } from './utils/tutorial.ts';
 import type { TutorialProgress } from './utils/tutorial.ts';
@@ -160,10 +174,18 @@ import {
   playTurnStart,
   playUiTap,
   playVictoryFanfare,
+  setMusicTension,
   toggleSoundMuted,
   triggerHaptic,
 } from './utils/soundEffects.ts';
 import './App.css';
+
+interface CampaignRun {
+  readonly chapterId: CampaignChapterId;
+  readonly captainId: CaptainId;
+  /** As it was when the chapter began. */
+  readonly progress: CampaignProgress;
+}
 
 interface BuildActionDef {
   readonly id: Exclude<BuildMode, null>;
@@ -705,6 +727,10 @@ export function App() {
   const [localGameState, setLocalGameState] = useState<GameState | null>(null);
   /** Set during a guided practice match, which does not count for records or medals. */
   const [tutorial, setTutorial] = useState<TutorialProgress | null>(null);
+  /** Set during a chapter of «La Travesía de Obsidiana». */
+  const [campaign, setCampaign] = useState<CampaignRun | null>(null);
+  /** Reopens the campaign in the menu after leaving one of its chapters. */
+  const [campaignCaptainId, setCampaignCaptainId] = useState<CaptainId | null>(null);
   const [isRollingDice, setIsRollingDice] = useState(false);
   const [highlightedHexIds, setHighlightedHexIds] = useState<readonly string[]>([]);
   const [highlightPulseKey, setHighlightPulseKey] = useState(0);
@@ -721,6 +747,7 @@ export function App() {
   const [isCardsOpen, setIsCardsOpen] = useState(false);
   const [isCaptainInfoOpen, setIsCaptainInfoOpen] = useState(false);
   const [isTideOpen, setIsTideOpen] = useState(false);
+  const [isAmbienceOpen, setIsAmbienceOpen] = useState(false);
   const [isMuted, setIsMuted] = useState<boolean>(() => isSoundMuted());
   const [pendingPlacement, setPendingPlacement] = useState<GhostPiece | null>(null);
   const [toasts, setToasts] = useState<readonly GameToast[]>([]);
@@ -747,6 +774,11 @@ export function App() {
   const botStepDelayRef = useRef(BOT_STEP_MS);
 
   useEffect(() => initOceanAmbience(), []);
+
+  const openAmbience = () => {
+    playUiTap();
+    setIsAmbienceOpen(true);
+  };
 
   const toggleMute = () => {
     setIsMuted(toggleSoundMuted());
@@ -912,6 +944,17 @@ export function App() {
         .join(' · '),
     });
   }, [gameState, isOnline, onlinePlayerId, pushToast, tutorial]);
+
+  const musicTension = gameState ? getMusicTension(gameState) : null;
+  useEffect(() => setMusicTension(musicTension), [musicTension]);
+  useEffect(() => () => setMusicTension(null), []);
+
+  // Campaign: a win opens the next chapter
+  useEffect(() => {
+    if (campaign && localGameState && isMatchWinner(localGameState, localGameState.players[0].id)) {
+      recordChapterWin(campaign.chapterId);
+    }
+  }, [campaign, localGameState]);
 
   // Corsair robbery: animate the stolen card between scoreboard chips
   const lastStealId = gameState?.lastSteal?.id ?? null;
@@ -1157,16 +1200,23 @@ export function App() {
           return prev;
         }
         if (!getActivePlayer(prev).isBot) return prev;
-        return stepBot(prev, tutorial ? getTutorialDice(prev, tutorial) : undefined);
+        const next = stepBot(prev, tutorial ? getTutorialDice(prev, tutorial) : undefined);
+        return campaign ? settleStalledChapter(next) : next;
       });
     }, botStepDelayRef.current);
 
     return () => {
       window.clearTimeout(timer);
     };
-  }, [isOnline, localGameState, tutorial]);
+  }, [campaign, isOnline, localGameState, tutorial]);
 
-  const enterLocalGame = (state: GameState, progress: TutorialProgress | null) => {
+  const enterLocalGame = (
+    state: GameState,
+    { tutorial: progress = null, campaign: run = null }: {
+      readonly tutorial?: TutorialProgress | null;
+      readonly campaign?: CampaignRun | null;
+    } = {},
+  ) => {
     clearTimers();
     lastSeenRollIdRef.current = 0;
     lastSeenTradeIdRef.current = null;
@@ -1180,9 +1230,11 @@ export function App() {
     setIsCardsOpen(false);
     setIsCaptainInfoOpen(false);
     setIsTideOpen(false);
+    setIsAmbienceOpen(false);
     setBotActivity(null);
     setPlayedCard(null);
     setTutorial(progress);
+    setCampaign(run);
     setLocalGameState(state);
   };
 
@@ -1200,15 +1252,31 @@ export function App() {
         undefined,
         options.ruleset,
       ),
-      null,
     );
 
-  const startGuidedGame = () => enterLocalGame(createTutorialGame(), NEW_TUTORIAL);
+  const startGuidedGame = () => enterLocalGame(createTutorialGame(), { tutorial: NEW_TUTORIAL });
+
+  const startChapter = (chapterId: CampaignChapterId, captainId: CaptainId) => {
+    const { title, victoryTarget, rivals } = getCampaignChapter(chapterId);
+    enterLocalGame(createCampaignGame(chapterId, captainId), {
+      campaign: { chapterId, captainId, progress: readCampaignProgress() },
+    });
+    pushToast({
+      icon: 'volcano',
+      tone: 'info',
+      accent: '#e2c27a',
+      title: `Capítulo ${getChapterNumber(chapterId)}: ${title}`,
+      message: `Llega a ${victoryTarget} PV antes que ${rivals.length === 1 ? 'tu rival' : `tus ${rivals.length} rivales`}.`,
+    });
+  };
 
   const exitLocalGame = () => {
     clearTimers();
     setIsRollingDice(false);
     setTutorial(null);
+    setCampaignCaptainId(campaign?.captainId ?? null);
+    setCampaign(null);
+    setIsAmbienceOpen(false);
     setLocalGameState(null);
   };
 
@@ -1218,6 +1286,10 @@ export function App() {
     }
     if (tutorial) {
       startGuidedGame();
+      return;
+    }
+    if (campaign) {
+      startChapter(campaign.chapterId, campaign.captainId);
       return;
     }
     const configs: PlayerConfig[] = localGameState.players.map((p) => ({
@@ -1362,7 +1434,7 @@ export function App() {
     if (tutorial && action.type === 'move_robber') {
       setTutorial({ ...tutorial, hasMovedRobber: true });
     }
-    setLocalGameState(next);
+    setLocalGameState(campaign ? settleStalledChapter(next) : next);
   };
 
   const handleRollDice = () => {
@@ -1533,6 +1605,8 @@ export function App() {
           onToggleMute={toggleMute}
           onStartLocal={startLocalGame}
           onStartGuided={startGuidedGame}
+          onStartCampaign={startChapter}
+          campaignCaptainId={campaignCaptainId}
           inviteCode={inviteCode}
           onInviteDismissed={dismissInvite}
         />
@@ -1553,6 +1627,17 @@ export function App() {
     city: effectiveCityCost,
   };
   const tide = getTideStatus(gameState);
+  const hasWonChapter = campaign !== null && isMatchWinner(gameState, gameState.players[0].id);
+  const chapterOutcome = campaign && {
+    number: getChapterNumber(campaign.chapterId),
+    title: getCampaignChapter(campaign.chapterId).title,
+    isWon: hasWonChapter,
+    nextTitle: getNextChapter(campaign.chapterId)?.title ?? null,
+    hasUnlockedNight:
+      hasWonChapter &&
+      !isCampaignComplete(campaign.progress) &&
+      isCampaignComplete(completeChapter(campaign.progress, campaign.chapterId, 0)),
+  };
   /** In «Islas de Obsidiana» a port is upgraded by choosing its enclave. */
   const needsEnclave = (placement: GhostPiece) =>
     placement.piece === 'city' && hasObsidianRules(gameState);
@@ -2071,12 +2156,14 @@ export function App() {
             onClick={() => {
               if (isOnline) {
                 mp.leaveRoom();
+              } else if (campaign) {
+                exitLocalGame();
               } else {
                 handleRegenerateMap();
               }
             }}
-            aria-label={isOnline ? 'Salir de la sala' : 'Regenerar mapa'}
-            title={isOnline ? 'Salir' : 'Nuevo mapa'}
+            aria-label={isOnline ? 'Salir de la sala' : campaign ? 'Salir del capítulo' : 'Regenerar mapa'}
+            title={isOnline || campaign ? 'Salir' : 'Nuevo mapa'}
           >
             <svg
               width="16"
@@ -2094,7 +2181,7 @@ export function App() {
               <path d="M21 12a9 9 0 0 1-15.5 6.3L3 16" />
               <path d="M8 16H3v5" />
             </svg>
-            <span className="top-btn-label">{isOnline ? 'Salir' : 'Mapa'}</span>
+            <span className="top-btn-label">{isOnline || campaign ? 'Salir' : 'Mapa'}</span>
           </button>
         </div>
       </header>
@@ -2143,6 +2230,8 @@ export function App() {
           }}
           viewerPlayerId={hudPlayer.id}
           discovery={gameState.lastDiscovery}
+          isVolcanicFever={tide?.current === 'volcanic_fever'}
+          onOpenAmbience={openAmbience}
           guide={pendingPlacement ? null : tutorialHint?.target}
           ghost={pendingPlacement}
           ghostColor={isMyTurn ? hudPlayer.color : undefined}
@@ -2518,7 +2607,14 @@ export function App() {
       )}
 
       {/* Modals */}
-      {tide && isTideOpen && <TideSheet tide={tide} onClose={() => setIsTideOpen(false)} />}
+      {tide && isTideOpen && (
+        <TideSheet tide={tide} tideTurns={getTideTurns(gameState)} onClose={() => setIsTideOpen(false)} />
+      )}
+      {isAmbienceOpen && (
+        <LazyPanel>
+          <AmbienceSheet onClose={() => setIsAmbienceOpen(false)} />
+        </LazyPanel>
+      )}
 
       {isCaptainInfoOpen && (
         <div className="modal-backdrop" onClick={() => setIsCaptainInfoOpen(false)}>
@@ -2688,6 +2784,11 @@ export function App() {
           <VictoryModal
             state={gameState}
             isOnline={isOnline}
+            chapter={chapterOutcome}
+            onNextChapter={() => {
+              const next = campaign && getNextChapter(campaign.chapterId);
+              if (next) startChapter(next.id, campaign.captainId);
+            }}
             onPlayAgainSamePlayers={handleRegenerateMap}
             onChangePlayers={() => {
               if (isOnline) {

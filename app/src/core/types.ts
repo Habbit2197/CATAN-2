@@ -298,6 +298,8 @@ export interface GameState {
   readonly board: GameBoard;
   /** Absent means 'classic'. The tide is not stored: `turnSequence` decides it. */
   readonly ruleset?: Ruleset;
+  /** Turns that each tide lasts; 0 leaves the match without tides. Absent means TIDE_TURNS. */
+  readonly tideTurns?: number;
   readonly players: readonly PlayerState[];
   readonly activePlayerIndex: number;
   readonly phase: GamePhase;

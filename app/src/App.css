@@ -4302,3 +4302,307 @@
     animation: none;
   }
 }
+
+/* =========================================================
+   Atmosphere: foam, embers and «Noche de Obsidiana»
+   ========================================================= */
+.board-layer-shoal,
+.board-layer-foam,
+.board-fx-embers,
+.board-fx-torches {
+  pointer-events: none;
+}
+
+.board-layer-foam {
+  --foam: #f4fffc;
+  will-change: transform, opacity;
+  animation: foamWash 5.2s ease-in-out infinite alternate;
+}
+
+.board-layer-foam path {
+  stroke: var(--foam);
+}
+
+/* The wider lace comes in as the inner one draws back */
+.foam-phase-1 {
+  animation-delay: -5.2s;
+  animation-duration: 6.1s;
+}
+
+.foam-phase-1 path {
+  stroke-opacity: 0.45;
+}
+
+@keyframes foamWash {
+  from {
+    transform: scale(0.994);
+    opacity: 0.2;
+  }
+  to {
+    transform: scale(1.006);
+    opacity: 0.7;
+  }
+}
+
+.board-fx-embers,
+.board-fx-torches {
+  z-index: 1;
+}
+
+.board-fx-embers {
+  will-change: transform, opacity;
+  animation: emberRise 4.8s linear infinite;
+}
+
+.ember-phase-1 {
+  animation-delay: -1.6s;
+}
+
+.ember-phase-2 {
+  animation-delay: -3.2s;
+}
+
+@keyframes emberRise {
+  from {
+    transform: translate3d(0, 1%, 0);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.85;
+  }
+  60% {
+    transform: translate3d(0.5%, -2%, 0);
+    opacity: 0.5;
+  }
+  to {
+    transform: translate3d(-0.2%, -4.5%, 0);
+    opacity: 0;
+  }
+}
+
+/* A phone on its side leaves no height for a column: a row between the dice and the phase bar */
+@media (max-height: 480px) {
+  .board-zoom-controls {
+    flex-direction: row;
+    right: auto;
+    left: 180px;
+  }
+
+  .log-ticker {
+    max-width: 162px;
+  }
+}
+
+.ambience-options {
+  display: grid;
+  gap: 8px;
+}
+
+.ambience-option {
+  appearance: none;
+  min-height: 64px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 12px;
+  background: rgba(148, 163, 184, 0.08);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ambience-option > svg {
+  flex: 0 0 auto;
+  color: #e2c27a;
+}
+
+.ambience-option strong,
+.ambience-option small {
+  display: block;
+}
+
+.ambience-option small {
+  margin-top: 2px;
+  font-size: 0.78rem;
+  line-height: 1.35;
+  opacity: 0.85;
+}
+
+.ambience-option.is-active {
+  border-color: #e2c27a;
+  box-shadow: inset 0 0 0 1px #e2c27a;
+}
+
+.ambience-option:disabled {
+  cursor: default;
+  border-style: dashed;
+}
+
+.ambience-option:focus-visible,
+.ambience-btn:focus-visible,
+.victory-night-btn:focus-visible {
+  outline: 2px solid #f6dfa0;
+  outline-offset: 2px;
+}
+
+/* ---------- Night: the art is the same, under another light ---------- */
+[data-ambience='night'] #ob-ocean stop:nth-child(1) {
+  stop-color: #17395f;
+}
+
+[data-ambience='night'] #ob-ocean stop:nth-child(2) {
+  stop-color: #0f2748;
+}
+
+[data-ambience='night'] #ob-ocean stop:nth-child(3) {
+  stop-color: #091731;
+}
+
+[data-ambience='night'] #ob-ocean stop:nth-child(4) {
+  stop-color: #040a1c;
+}
+
+[data-ambience='night'] #ob-lagoon stop:nth-child(1) {
+  stop-color: #14365c;
+}
+
+[data-ambience='night'] #ob-lagoon stop:nth-child(2) {
+  stop-color: #102a4b;
+}
+
+[data-ambience='night'] #ob-lagoon stop:nth-child(3) {
+  stop-color: #1d4560;
+}
+
+[data-ambience='night'] .sea-moonlight {
+  opacity: 1;
+}
+
+[data-ambience='night'] .coast-shoal {
+  fill: #1c4a68;
+  stroke: #1c4a68;
+}
+
+[data-ambience='night'] .coast-shallow {
+  fill: #285f80;
+  stroke: #285f80;
+}
+
+[data-ambience='night'] .coast-beach {
+  fill: #6f6655;
+  stroke: #6f6655;
+}
+
+[data-ambience='night'] .coast-rim {
+  stroke: #a3946f;
+}
+
+[data-ambience='night'] .board-layer-foam {
+  --foam: #a9c8f2;
+}
+
+[data-ambience='night'] .piece-window {
+  fill: #fff0b0;
+  opacity: 1;
+}
+
+[data-ambience='night'] .piece-window.is-dim {
+  fill: #d98f35;
+}
+
+[data-ambience='night'] .piece-loophole {
+  stroke: #ffe08a;
+}
+
+[data-ambience='night'] .board-stage {
+  background:
+    radial-gradient(ellipse at 50% 46%, rgba(0, 0, 0, 0) 38%, rgba(0, 0, 0, 0.7) 100%),
+    linear-gradient(180deg, #171728 0%, #11111f 55%, #0b0b16 100%);
+}
+
+[data-ambience='night'] .menu-shell {
+  background: #040a1c;
+}
+
+.board-fx-torches {
+  will-change: opacity;
+  animation: torchFlicker 3.4s ease-in-out infinite;
+}
+
+@keyframes torchFlicker {
+  0%,
+  100% {
+    opacity: 0.8;
+  }
+  18% {
+    opacity: 1;
+  }
+  34% {
+    opacity: 0.74;
+  }
+  55% {
+    opacity: 0.94;
+  }
+  76% {
+    opacity: 0.7;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .board-layer-foam,
+  .board-fx-embers,
+  .board-fx-torches {
+    animation: none;
+  }
+
+  .board-layer-foam {
+    opacity: 0.45;
+  }
+
+  .board-fx-embers {
+    opacity: 0.6;
+  }
+
+  /* One still handful of sparks is enough to tell an active volcano */
+  .ember-phase-1,
+  .ember-phase-2 {
+    display: none;
+  }
+}
+
+/* ---------- End of a campaign chapter ---------- */
+.victory-chapter {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid rgba(122, 90, 44, 0.45);
+  border-radius: 10px;
+  background: rgba(122, 90, 44, 0.1);
+  text-align: center;
+  font-size: 0.88rem;
+}
+
+.victory-night-btn {
+  appearance: none;
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 4px;
+  padding: 0 16px;
+  border: 1px solid #c9a253;
+  border-radius: 10px;
+  background: #111a38;
+  color: #f6dfa0;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.victory-night-btn:disabled {
+  opacity: 0.75;
+  cursor: default;
+}

@@ -2,6 +2,7 @@ import { getActivePlayer, getGameSummary, getTeamStandings, isMatchWinner } from
 import type { PlayerGameSummary, VictoryPointBreakdown } from '../../core/gameEngine.ts';
 import { TEAMS } from '../../core/teams.ts';
 import type { GameState, PlayerState } from '../../core/types.ts';
+import { setAmbience, useAmbience } from '../../utils/ambience.ts';
 import { GameIcon } from './GameIcons.tsx';
 import type { GameIconName } from './GameIcons.tsx';
 
@@ -37,15 +38,54 @@ function PlayerLabel({ player }: { readonly player: PlayerState }) {
   );
 }
 
+export interface ChapterOutcome {
+  readonly number: number;
+  readonly title: string;
+  readonly isWon: boolean;
+  /** Title of the chapter that follows; null after the last one. */
+  readonly nextTitle: string | null;
+  /** This win has completed the campaign. */
+  readonly hasUnlockedNight: boolean;
+}
+
+function ChapterBanner({ chapter }: { readonly chapter: ChapterOutcome }) {
+  const isNight = useAmbience() === 'night';
+  return (
+    <div className="victory-chapter" role="status">
+      <strong>
+        Capítulo {chapter.number} · {chapter.title}
+      </strong>
+      <span>
+        {!chapter.isWon
+          ? 'Esta vez se te ha escapado. El capítulo sigue abierto.'
+          : chapter.hasUnlockedNight
+            ? '¡Travesía completada! Has desbloqueado el ambiente «Noche de Obsidiana».'
+            : '¡Capítulo completado!'}
+      </span>
+      {chapter.hasUnlockedNight && (
+        <button type="button" className="victory-night-btn" disabled={isNight} onClick={() => setAmbience('night')}>
+          <GameIcon name="moon" size={16} />
+          {isNight ? 'Noche encendida' : 'Encender la noche'}
+        </button>
+      )}
+    </div>
+  );
+}
+
 /** Parchment end screen: podium, victory point sources and table statistics. */
 export function VictoryModal({
   state,
   isOnline,
+  chapter = null,
+  onNextChapter,
   onPlayAgainSamePlayers,
   onChangePlayers,
 }: {
   readonly state: GameState;
   readonly isOnline: boolean;
+  /** Set in a campaign match. */
+  readonly chapter?: ChapterOutcome | null;
+  readonly onNextChapter?: () => void;
   readonly onPlayAgainSamePlayers: () => void;
   readonly onChangePlayers: () => void;
 }) {
@@ -99,7 +139,11 @@ export function VictoryModal({
             <small>
               Objetivo: {state.victoryTarget} PV{winningTeam && ' entre todo el equipo'}
             </small>
+            {!winningTeam && winner.victoryPoints < state.victoryTarget && (
+              <small>No quedaba sitio en la isla: gana quien más PV ha reunido.</small>
+            )}
           </header>
+          {chapter && <ChapterBanner chapter={chapter} />}
 
           {winningTeam ? (
             <ol className="podium is-teams" aria-label="Clasificación de los equipos">
@@ -226,12 +270,22 @@ export function VictoryModal({
 
         <div className="victory-actions">
           {!isOnline && (
-            <button type="button" className="primary-cta-btn cta-end-turn" onClick={onPlayAgainSamePlayers}>
-              Nueva partida
+            <button
+              type="button"
+              className="primary-cta-btn cta-end-turn"
+              onClick={chapter?.isWon && chapter.nextTitle ? onNextChapter : onPlayAgainSamePlayers}
+            >
+              {!chapter
+                ? 'Nueva partida'
+                : !chapter.isWon
+                  ? 'Reintentar el capítulo'
+                  : chapter.nextTitle
+                    ? `Siguiente: ${chapter.nextTitle}`
+                    : 'Repetir el capítulo'}
             </button>
           )}
           <button type="button" className="victory-secondary-btn" onClick={onChangePlayers}>
-            {isOnline ? 'Volver al inicio' : 'Cambiar jugadores'}
+            {isOnline ? 'Volver al inicio' : chapter ? 'Volver a la campaña' : 'Cambiar jugadores'}
           </button>
         </div>
       </div>
