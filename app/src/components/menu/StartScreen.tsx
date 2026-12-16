@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { BOT_LEVELS } from '../../core/botPlayer.ts';
 import { CAPTAIN_ORDER, getCaptainDef } from '../../core/captains.ts';
@@ -15,8 +15,10 @@ import type { GameIconName } from '../hud/GameIcons.tsx';
 import { GameOptionsPicker } from '../hud/GameOptionsPicker.tsx';
 import { SoundToggle } from '../hud/SoundToggle.tsx';
 import { CaptainPicker } from './CaptainPicker.tsx';
+import { ConnectionStatus } from './ConnectionStatus.tsx';
 import { HowToPlayModal } from './HowToPlayModal.tsx';
 import { MenuBackdrop } from './MenuBackdrop.tsx';
+import { PlayerStatsStrip } from './PlayerStatsStrip.tsx';
 import './menu.css';
 
 type Multiplayer = ReturnType<typeof useMultiplayerGame>;
@@ -234,6 +236,12 @@ function OnlineSetup({
   const [code, setCode] = useState('');
   const canJoin = !mp.connecting && code.trim().length === 4;
 
+  // Connecting on arrival wakes the server while the player fills in the form
+  const { connect } = mp;
+  useEffect(() => {
+    ignoreRejection(connect());
+  }, [connect]);
+
   const submit = () => {
     if (tab === 'create') {
       ignoreRejection(mp.createRoom(name, seats, captainId, options));
@@ -267,6 +275,8 @@ function OnlineSetup({
         </>
       }
     >
+      <ConnectionStatus status={mp.status} onRetry={() => ignoreRejection(connect())} />
+
       <Choice
         label="Sala"
         options={[
@@ -341,7 +351,7 @@ function OnlineLobby({
           <button
             type="button"
             className={`primary-cta-btn ${isHost && canStart ? 'cta-roll' : 'cta-waiting'}`}
-            disabled={!isHost || !canStart}
+            disabled={!isHost || !canStart || !mp.connected}
             onClick={() => ignoreRejection(mp.startGame())}
           >
             {!canStart ? 'Faltan navegantes (mínimo 3)' : isHost ? 'Zarpar' : 'Esperando al anfitrión…'}
@@ -349,10 +359,9 @@ function OnlineLobby({
         </>
       }
     >
+      <ConnectionStatus status={mp.status} />
       <p className="setup-note">
-        {mp.connected
-          ? `Comparte el código ${room.code}. A bordo: ${room.players.length} de ${room.maxPlayers}.`
-          : 'Conexión perdida. Reconectando…'}
+        Comparte el código {room.code}. A bordo: {room.players.length} de {room.maxPlayers}.
       </p>
 
       <ul className="crew-list is-single">
@@ -395,6 +404,36 @@ function OnlineLobby({
   );
 }
 
+/** Shown after a page reload while the seat in an active room is claimed back. */
+function ResumePanel({
+  mp,
+  sound,
+  onCancel,
+}: {
+  readonly mp: Multiplayer;
+  readonly sound: ReactNode;
+  readonly onCancel: () => void;
+}) {
+  return (
+    <Panel
+      title={`Sala ${mp.savedSession?.roomCode ?? ''}`}
+      onBack={onCancel}
+      backLabel="Cancelar y volver al menú"
+      sound={sound}
+      footer={
+        <button type="button" className="primary-cta-btn cta-waiting" onClick={onCancel}>
+          Ir al menú
+        </button>
+      }
+    >
+      <p className="setup-note">
+        Recuperando tu puesto{mp.savedSession ? ` como ${mp.savedSession.playerName}` : ''}…
+      </p>
+      <ConnectionStatus status={mp.status} />
+    </Panel>
+  );
+}
+
 export function StartScreen({
   mp,
   isMuted,
@@ -415,13 +454,20 @@ export function StartScreen({
     setView(next);
   };
 
+  const leaveOnline = () => {
+    mp.disconnect();
+    go('menu');
+  };
+
   const sound = <SoundToggle isMuted={isMuted} onToggle={onToggleMute} />;
 
   let content: ReactNode;
   if (mp.room && !mp.room.started) {
     content = <OnlineLobby mp={mp} sound={sound} room={mp.room} />;
+  } else if (mp.isResuming) {
+    content = <ResumePanel mp={mp} sound={sound} onCancel={leaveOnline} />;
   } else if (view === 'online') {
-    content = <OnlineSetup mp={mp} sound={sound} onBack={() => go('menu')} />;
+    content = <OnlineSetup mp={mp} sound={sound} onBack={leaveOnline} />;
   } else if (view !== 'menu') {
     content = (
       <LocalSetup
@@ -485,6 +531,7 @@ export function StartScreen({
               {mp.error}
             </div>
           )}
+          <PlayerStatsStrip />
         </nav>
       </div>
     );

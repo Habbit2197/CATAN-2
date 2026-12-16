@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import type { ResourceType, TurnLogEntry } from '../../core/types.ts';
 import { ResourceIcon } from '../ResourceIcon.tsx';
+import type { BotActivity } from './botActivity.ts';
 import { GameIcon, getLogIcon } from './GameIcons.tsx';
 import type { GameIconName } from './GameIcons.tsx';
 
@@ -61,6 +62,37 @@ function ToastItem({
         {toast.message && <small>{toast.message}</small>}
       </span>
     </button>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Bot activity: one fleeting pill over the sea, never blocks the board       */
+/* -------------------------------------------------------------------------- */
+
+const BOT_ACTIVITY_MS = 2000;
+
+/** Render with `key={activity.id}` so each move restarts the animation. */
+export function BotActivityPill({
+  activity,
+  onDone,
+}: {
+  readonly activity: BotActivity;
+  readonly onDone: () => void;
+}) {
+  useEffect(() => {
+    const timer = window.setTimeout(onDone, BOT_ACTIVITY_MS);
+    return () => window.clearTimeout(timer);
+  }, [onDone]);
+
+  return (
+    <div className="bot-activity" role="status">
+      <span className="mini-dot" style={{ backgroundColor: activity.color }} aria-hidden="true" />
+      <strong>{activity.name}</strong>
+      <span className="bot-activity-icon" style={{ color: activity.accent }}>
+        <GameIcon name={activity.icon} size={14} />
+      </span>
+      <span className="bot-activity-text">{activity.text}</span>
+    </div>
   );
 }
 

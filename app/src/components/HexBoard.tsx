@@ -917,6 +917,12 @@ export function HexBoard({
       : undefined;
 
   const isProducing = highlightedHexSet.size > 0;
+  // Rolled tiles only pay out where someone has built; the rest just show their number
+  const payingHexes = geo.hexes.filter(
+    (hex) =>
+      highlightedHexSet.has(hex.id) &&
+      board.hexesById[hex.id]?.vertexIds.some((vertexId) => settlements[vertexId]),
+  );
   const k = hexSize / 64;
 
   const isZoomModified =
@@ -1134,26 +1140,28 @@ export function HexBoard({
                     <stop offset="100%" stopColor="#ffb93b" stopOpacity="0.55" />
                   </radialGradient>
                 </defs>
+                {payingHexes.map((hex) => (
+                  <polygon
+                    key={hex.id}
+                    points={hex.points}
+                    fill="url(#ob-produce-light)"
+                    stroke="#ffe08a"
+                    strokeWidth={4 * k}
+                    strokeLinejoin="round"
+                  />
+                ))}
                 {geo.hexes
                   .filter((hex) => highlightedHexSet.has(hex.id))
                   .map((hex) => (
-                    <g key={hex.id}>
-                      <polygon
-                        points={hex.points}
-                        fill="url(#ob-produce-light)"
-                        stroke="#ffe08a"
-                        strokeWidth={4 * k}
-                        strokeLinejoin="round"
-                      />
-                      <circle
-                        cx={hex.cx}
-                        cy={hex.cy + hexSize * 0.07}
-                        r={hexSize * 0.38}
-                        fill="none"
-                        stroke="#fff0b0"
-                        strokeWidth={2.6 * k}
-                      />
-                    </g>
+                    <circle
+                      key={hex.id}
+                      cx={hex.cx}
+                      cy={hex.cy + hexSize * 0.07}
+                      r={hexSize * 0.38}
+                      fill="none"
+                      stroke="#fff0b0"
+                      strokeWidth={2.6 * k}
+                    />
                   ))}
               </svg>
             )}

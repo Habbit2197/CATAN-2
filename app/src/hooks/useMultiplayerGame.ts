@@ -137,6 +137,24 @@ function writeStoredSession(session: StoredSession | null): void {
   }
 }
 
+/**
+ * - idle: no socket (or it gave up)
+ * - connecting: first connection; a sleeping Render instance takes up to a minute
+ * - reconnecting: the link dropped and socket.io keeps retrying
+ */
+export type ConnectionStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting';
+
+/** Long enough for a cold start of the server on Render. */
+const CONNECT_DEADLINE_MS = 75_000;
+const ACK_TIMEOUT_MS = 12_000;
+
+interface PendingConnection {
+  readonly promise: Promise<Socket>;
+  readonly resolve: (socket: Socket) => void;
+  readonly reject: (error: Error) => void;
+  readonly timer: number;
+}
+
 export function useMultiplayerGame(serverUrl?: string) {
   const resolvedUrl =
     serverUrl ??
@@ -144,8 +162,11 @@ export function useMultiplayerGame(serverUrl?: string) {
     'http://localhost:3001';
 
   const socketRef = useRef<Socket | null>(null);
-  const [connected, setConnected] = useState(false);
-  const [connecting, setConnecting] = useState(false);
+  const pendingRef = useRef<PendingConnection | null>(null);
+  /** Seat to claim on every (re)connection; null while not in a room. */
+  const seatRef = useRef<StoredSession | null>(null);
+  const [status, setStatus] = useState<ConnectionStatus>('idle');
+  const [isResuming, setIsResuming] = useState(() => readStoredSession() !== null);
   const [room, setRoom] = useState<OnlineRoomSnapshot | null>(null);
   const [playerId, setPlayerId] = useState<string | null>(null);
   const [sessionToken, setSessionToken] = useState<string | null>(null);
@@ -155,107 +176,184 @@ export function useMultiplayerGame(serverUrl?: string) {
     readStoredSession(),
   );
 
+  const enterRoom = useCallback((data: SessionJoinResponse, playerName: string) => {
+    const seat: StoredSession = {
+      roomCode: data.room.code,
+      playerId: data.playerId,
+      playerName: playerName.trim() || 'Navegante',
+      sessionToken: data.sessionToken,
+    };
+    seatRef.current = seat;
+    writeStoredSession(seat);
+    setSavedSession(seat);
+    setRoom(data.room);
+    setPlayerId(data.playerId);
+    setSessionToken(data.sessionToken);
+    setGameState(data.gameState);
+    setIsResuming(false);
+  }, []);
+
+  const forgetRoom = useCallback(() => {
+    seatRef.current = null;
+    writeStoredSession(null);
+    setSavedSession(null);
+    setRoom(null);
+    setPlayerId(null);
+    setSessionToken(null);
+    setGameState(null);
+    setIsResuming(false);
+  }, []);
+
+  /** Claims the current seat with its token, after a page reload or a dropped link. */
+  const claimSeat = useCallback(
+    (socket: Socket) => {
+      const seat = seatRef.current;
+      if (!seat) return;
+      socket.emit(
+        'joinRoom',
+        { code: seat.roomCode, playerName: seat.playerName, sessionToken: seat.sessionToken },
+        (res: ServerAck<SessionJoinResponse>) => {
+          if (seatRef.current !== seat) return;
+          if (res.ok && res.data) {
+            enterRoom(res.data, seat.playerName);
+          } else {
+            // Rooms live in the server's memory, so they vanish when it restarts
+            forgetRoom();
+            setError(`La sala ${seat.roomCode} ya no está activa.`);
+          }
+        },
+      );
+    },
+    [enterRoom, forgetRoom],
+  );
+
+  /** Drops the socket and any attempt in progress. The saved session is kept. */
+  const disconnect = useCallback(() => {
+    const pending = pendingRef.current;
+    pendingRef.current = null;
+    if (pending) {
+      window.clearTimeout(pending.timer);
+      pending.reject(new Error('Conexión cancelada.'));
+    }
+    const socket = socketRef.current;
+    socketRef.current = null;
+    seatRef.current = null;
+    if (socket) {
+      socket.off();
+      socket.disconnect();
+    }
+    setStatus('idle');
+    setIsResuming(false);
+  }, []);
+
   const ensureSocket = useCallback((): Promise<Socket> => {
     const existing = socketRef.current;
-    if (existing && existing.connected) {
+    if (existing?.connected) {
       return Promise.resolve(existing);
     }
+    if (pendingRef.current) {
+      return pendingRef.current.promise;
+    }
 
-    setConnecting(true);
     setError(null);
+    let resolve!: (socket: Socket) => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<Socket>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    const timer = window.setTimeout(() => {
+      pendingRef.current = null;
+      const message = 'No se pudo conectar con el servidor. Comprueba tu conexión e inténtalo de nuevo.';
+      reject(new Error(message));
+      // A link that worked before keeps retrying in the background
+      if (!existing) disconnect();
+      setError(message);
+    }, CONNECT_DEADLINE_MS);
+    pendingRef.current = { promise, resolve, reject, timer };
 
-    return new Promise((resolve, reject) => {
-      const socket =
-        existing ??
-        io(resolvedUrl, {
-          transports: ['websocket', 'polling'],
-          reconnection: true,
-          reconnectionAttempts: 8,
-          timeout: 6000,
-        });
+    if (existing) {
+      if (!existing.active) existing.connect();
+      return promise;
+    }
 
-      if (!existing) {
-        socketRef.current = socket;
+    setStatus('connecting');
+    const socket = io(resolvedUrl, {
+      transports: ['websocket', 'polling'],
+      reconnection: true,
+      reconnectionDelayMax: 5000,
+      timeout: 20_000,
+    });
+    socketRef.current = socket;
 
-        socket.on('connect', () => {
-          setConnected(true);
-          setConnecting(false);
-          const stored = readStoredSession();
-          if (stored && socketRef.current) {
-            socketRef.current.emit(
-              'joinRoom',
-              {
-                code: stored.roomCode,
-                playerName: stored.playerName,
-                sessionToken: stored.sessionToken,
-              },
-              (res: ServerAck<SessionJoinResponse>) => {
-                if (res.ok && res.data) {
-                  setRoom(res.data.room);
-                  setPlayerId(res.data.playerId);
-                  setSessionToken(res.data.sessionToken);
-                  if (res.data.gameState) {
-                    setGameState(res.data.gameState);
-                  }
-                }
-              },
-            );
-          }
-        });
-
-        socket.on('disconnect', () => {
-          setConnected(false);
-        });
-
-        socket.on('roomUpdated', (snapshot: OnlineRoomSnapshot) => {
-          setRoom(snapshot);
-        });
-
-        socket.on('gameState', (nextState: GameState) => {
-          setGameState(nextState);
-        });
-
-        socket.on('actionError', (message: string) => {
-          setError(message);
-        });
-      }
-
-      const onConnect = () => {
-        cleanup();
-        setConnected(true);
-        setConnecting(false);
-        resolve(socket);
-      };
-
-      const onError = (err: Error) => {
-        cleanup();
-        setConnecting(false);
-        const msg = `No se pudo conectar al servidor (${resolvedUrl}): ${err.message}`;
-        setError(msg);
-        reject(new Error(msg));
-      };
-
-      const cleanup = () => {
-        socket.off('connect', onConnect);
-        socket.off('connect_error', onError);
-      };
-
-      socket.once('connect', onConnect);
-      socket.once('connect_error', onError);
-      if (!socket.connected) {
-        socket.connect();
+    socket.on('connect', () => {
+      setStatus('connected');
+      claimSeat(socket);
+      const pending = pendingRef.current;
+      pendingRef.current = null;
+      if (pending) {
+        window.clearTimeout(pending.timer);
+        pending.resolve(socket);
       }
     });
-  }, [resolvedUrl]);
+    socket.on('disconnect', () => setStatus('reconnecting'));
+    socket.on('roomUpdated', (snapshot: OnlineRoomSnapshot) => setRoom(snapshot));
+    socket.on('gameState', (nextState: GameState) => setGameState(nextState));
+    socket.on('actionError', (message: string) => setError(message));
 
+    return promise;
+  }, [claimSeat, disconnect, resolvedUrl]);
+
+  /** Emits an acknowledged event; failures reach the player through `error`. */
+  const request = useCallback(
+    async <T>(event: string, payload: object | null, fallbackError: string): Promise<T> => {
+      const socket = await ensureSocket();
+      return new Promise<T>((resolve, reject) => {
+        const onAck = (timeoutError: Error | null, res?: ServerAck<T>) => {
+          if (!timeoutError && res?.ok) {
+            resolve(res.data as T);
+            return;
+          }
+          if (socketRef.current !== socket) {
+            reject(new Error('Conexión cancelada.'));
+            return;
+          }
+          const message = timeoutError
+            ? 'El servidor no responde. Inténtalo de nuevo.'
+            : (res?.error ?? fallbackError);
+          setError(message);
+          reject(new Error(message));
+        };
+        const timed = socket.timeout(ACK_TIMEOUT_MS);
+        if (payload) {
+          timed.emit(event, payload, onAck);
+        } else {
+          timed.emit(event, onAck);
+        }
+      });
+    },
+    [ensureSocket],
+  );
+
+  const resumeSavedSession = useCallback(async () => {
+    const stored = readStoredSession();
+    if (!stored) return;
+    seatRef.current = stored;
+    setIsResuming(true);
+    const socket = socketRef.current;
+    if (socket?.connected) {
+      claimSeat(socket);
+    } else {
+      // The 'connect' handler claims the seat
+      await ensureSocket();
+    }
+  }, [claimSeat, ensureSocket]);
+
+  // A reload drops the socket but not the seat: go straight back to the active room
   useEffect(() => {
-    return () => {
-      if (socketRef.current) {
-        socketRef.current.disconnect();
-        socketRef.current = null;
-      }
-    };
-  }, []);
+    resumeSavedSession().catch(() => {});
+    return disconnect;
+  }, [disconnect, resumeSavedSession]);
 
   const createRoom = useCallback(
     async (
@@ -264,154 +362,68 @@ export function useMultiplayerGame(serverUrl?: string) {
       captainId: CaptainId = 'cartographer',
       options: GameOptions = DEFAULT_GAME_OPTIONS,
     ) => {
-      const socket = await ensureSocket();
-      return new Promise<SessionJoinResponse>((resolve, reject) => {
-        socket.emit(
-          'createRoom',
-          { playerName, maxPlayers, captainId, options },
-          (res: ServerAck<SessionJoinResponse>) => {
-            if (!res.ok || !res.data) {
-              const msg = res.error ?? 'Error al crear la sala.';
-              setError(msg);
-              reject(new Error(msg));
-              return;
-            }
-            const data = res.data;
-            setRoom(data.room);
-            setPlayerId(data.playerId);
-            setSessionToken(data.sessionToken);
-            setGameState(data.gameState);
-            const nextStored: StoredSession = {
-              roomCode: data.room.code,
-              playerId: data.playerId,
-              playerName: playerName.trim() || 'Navegante',
-              sessionToken: data.sessionToken,
-            };
-            writeStoredSession(nextStored);
-            setSavedSession(nextStored);
-            resolve(data);
-          },
-        );
-      });
+      const data = await request<SessionJoinResponse>(
+        'createRoom',
+        { playerName, maxPlayers, captainId, options },
+        'Error al crear la sala.',
+      );
+      enterRoom(data, playerName);
+      return data;
     },
-    [ensureSocket],
+    [enterRoom, request],
   );
 
   const joinRoom = useCallback(
-    async (code: string, playerName: string, tokenOverride?: string) => {
-      const socket = await ensureSocket();
-      return new Promise<SessionJoinResponse>((resolve, reject) => {
-        socket.emit(
-          'joinRoom',
-          { code, playerName, sessionToken: tokenOverride },
-          (res: ServerAck<SessionJoinResponse>) => {
-            if (!res.ok || !res.data) {
-              const msg = res.error ?? 'No se pudo entrar en la sala.';
-              setError(msg);
-              reject(new Error(msg));
-              return;
-            }
-            const data = res.data;
-            setRoom(data.room);
-            setPlayerId(data.playerId);
-            setSessionToken(data.sessionToken);
-            setGameState(data.gameState);
-            const nextStored: StoredSession = {
-              roomCode: data.room.code,
-              playerId: data.playerId,
-              playerName: playerName.trim() || 'Navegante',
-              sessionToken: data.sessionToken,
-            };
-            writeStoredSession(nextStored);
-            setSavedSession(nextStored);
-            resolve(data);
-          },
-        );
-      });
+    async (code: string, playerName: string) => {
+      const data = await request<SessionJoinResponse>(
+        'joinRoom',
+        { code, playerName },
+        'No se pudo entrar en la sala.',
+      );
+      enterRoom(data, playerName);
+      return data;
     },
-    [ensureSocket],
+    [enterRoom, request],
   );
 
   const selectCaptain = useCallback(
     async (captainId: CaptainId) => {
-      const socket = await ensureSocket();
-      return new Promise<void>((resolve, reject) => {
-        socket.emit(
+      setRoom(
+        await request<OnlineRoomSnapshot>(
           'selectCaptain',
           { captainId },
-          (res: ServerAck<OnlineRoomSnapshot>) => {
-            if (!res.ok || !res.data) {
-              const msg = res.error ?? 'No se pudo cambiar de Capitán.';
-              setError(msg);
-              reject(new Error(msg));
-              return;
-            }
-            setRoom(res.data);
-            resolve();
-          },
-        );
-      });
+          'No se pudo cambiar de Capitán.',
+        ),
+      );
     },
-    [ensureSocket],
+    [request],
   );
 
   const updateRoomOptions = useCallback(
     async (options: GameOptions) => {
-      const socket = await ensureSocket();
-      socket.emit(
-        'updateRoomOptions',
-        { options },
-        (res: ServerAck<OnlineRoomSnapshot>) => {
-          if (res.ok && res.data) {
-            setRoom(res.data);
-          } else {
-            setError(res.error ?? 'No se pudieron cambiar las opciones.');
-          }
-        },
+      setRoom(
+        await request<OnlineRoomSnapshot>(
+          'updateRoomOptions',
+          { options },
+          'No se pudieron cambiar las opciones.',
+        ),
       );
     },
-    [ensureSocket],
+    [request],
   );
 
   const setReady = useCallback(
     async (ready: boolean) => {
-      const socket = await ensureSocket();
-      socket.emit('setReady', { ready }, (res: ServerAck<OnlineRoomSnapshot>) => {
-        if (res.ok && res.data) {
-          setRoom(res.data);
-        } else {
-          setError(res.error ?? 'No se pudo confirmar.');
-        }
-      });
+      setRoom(
+        await request<OnlineRoomSnapshot>('setReady', { ready }, 'No se pudo confirmar.'),
+      );
     },
-    [ensureSocket],
+    [request],
   );
 
-  const resumeSavedSession = useCallback(async () => {
-    if (!savedSession) {
-      return null;
-    }
-    return joinRoom(
-      savedSession.roomCode,
-      savedSession.playerName,
-      savedSession.sessionToken,
-    );
-  }, [joinRoom, savedSession]);
-
   const startGame = useCallback(async () => {
-    const socket = await ensureSocket();
-    return new Promise<void>((resolve, reject) => {
-      socket.emit('startGame', (res: ServerAck<{ readonly started: true }>) => {
-        if (!res.ok) {
-          const msg = res.error ?? 'No se pudo iniciar la partida.';
-          setError(msg);
-          reject(new Error(msg));
-          return;
-        }
-        resolve();
-      });
-    });
-  }, [ensureSocket]);
+    await request<{ readonly started: true }>('startGame', null, 'No se pudo iniciar la partida.');
+  }, [request]);
 
   const sendAction = useCallback(
     (action: MultiplayerGameAction) => {
@@ -435,23 +447,22 @@ export function useMultiplayerGame(serverUrl?: string) {
   );
 
   const leaveRoom = useCallback(() => {
-    if (socketRef.current && socketRef.current.connected) {
+    if (socketRef.current?.connected) {
       socketRef.current.emit('leaveRoom');
     }
-    writeStoredSession(null);
-    setSavedSession(null);
-    setRoom(null);
-    setPlayerId(null);
-    setSessionToken(null);
-    setGameState(null);
+    forgetRoom();
     setError(null);
-  }, []);
+  }, [forgetRoom]);
 
   const clearError = useCallback(() => setError(null), []);
 
   return {
-    connected,
-    connecting,
+    status,
+    connected: status === 'connected',
+    connecting: status === 'connecting',
+    isResuming,
+    connect: ensureSocket,
+    disconnect,
     room,
     playerId,
     sessionToken,

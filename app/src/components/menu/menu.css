@@ -66,42 +66,66 @@
 }
 
 .menu-ship.is-north {
-  top: 11%;
+  /* Above the title, so it never crosses the lettering */
+  top: -3%;
   animation: shipNorth 46s linear infinite;
 }
 
 .menu-ship.is-south {
-  top: 78%;
-  animation: shipSouth 58s linear -20s infinite;
+  display: none;
+  animation: shipPatrol 58s -20s infinite;
 }
 
 @keyframes shipNorth {
   from {
-    transform: translate(-420%, 130%) rotate(-5deg);
+    transform: translate(-460%, 60%) rotate(-5deg);
   }
   25% {
-    transform: translate(-190%, 20%) rotate(3deg);
+    transform: translate(-230%, 10%) rotate(3deg);
   }
   50% {
     transform: translate(0, 0) rotate(-3deg);
   }
   75% {
-    transform: translate(190%, 20%) rotate(4deg);
+    transform: translate(230%, 10%) rotate(4deg);
   }
   to {
-    transform: translate(420%, 130%) rotate(-5deg);
+    transform: translate(460%, 60%) rotate(-5deg);
   }
 }
 
-@keyframes shipSouth {
+/* Wide screens show open sea at the sides instead, so the ships patrol there */
+@media (orientation: landscape) {
+  .menu-drift {
+    --sea: max(84vw, 112vh);
+    top: 54%;
+  }
+  .menu-ship {
+    width: 5.5%;
+    animation-name: shipPatrol;
+    animation-direction: alternate;
+    animation-timing-function: ease-in-out;
+  }
+  .menu-ship.is-north {
+    top: 34%;
+    left: -2%;
+  }
+  .menu-ship.is-south {
+    display: block;
+    top: 52%;
+    left: 97%;
+  }
+}
+
+@keyframes shipPatrol {
   from {
-    transform: translate(420%, -110%) scaleX(-1) rotate(4deg);
+    transform: translate(-40%, 110%) rotate(-4deg);
   }
   50% {
-    transform: translate(0, 20%) scaleX(-1) rotate(-4deg);
+    transform: translate(0, 0) rotate(4deg);
   }
   to {
-    transform: translate(-420%, -110%) scaleX(-1) rotate(4deg);
+    transform: translate(40%, -110%) rotate(-3deg);
   }
 }
 
@@ -286,6 +310,119 @@
 
 .menu-entry.is-resume strong {
   color: #f6dfa0;
+}
+
+/* ---------- Player record ---------- */
+.player-stats {
+  margin: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.5fr;
+  padding: 9px 0 5px;
+  border-top: 1px solid rgba(201, 162, 83, 0.5);
+  text-align: center;
+}
+
+.player-stats.is-empty {
+  display: block;
+  font-size: 0.78rem;
+  color: #d5c6a3;
+}
+
+.player-stats > div {
+  min-width: 0;
+}
+
+.player-stats > div + div {
+  border-left: 1px solid rgba(201, 162, 83, 0.25);
+}
+
+.player-stats dt {
+  font-size: 0.72rem;
+  color: #d5c6a3;
+}
+
+.player-stats dd {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 28px;
+  font-family: 'Cormorant Garamond', Georgia, serif;
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1;
+  color: #f6dfa0;
+  font-variant-numeric: lining-nums;
+}
+
+.player-stats .player-stats-captain {
+  font-size: 1.15rem;
+}
+
+/* ---------- Connection status ---------- */
+.connection-status {
+  --light: #a89a7c;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 34px;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.connection-status.is-connected {
+  --light: #7fd1a0;
+}
+
+.connection-status.is-connecting,
+.connection-status.is-reconnecting {
+  --light: #f0b450;
+}
+
+.connection-light {
+  flex: 0 0 auto;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--light);
+  box-shadow: 0 0 0 3px rgba(243, 230, 196, 0.12);
+}
+
+.is-connecting .connection-light,
+.is-reconnecting .connection-light {
+  animation: beacon 1.1s ease-in-out infinite alternate;
+}
+
+@keyframes beacon {
+  to {
+    opacity: 0.25;
+  }
+}
+
+.connection-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.connection-text small {
+  display: block;
+  font-size: 0.74rem;
+  font-weight: 500;
+  color: #d5c6a3;
+}
+
+.connection-retry {
+  appearance: none;
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--brass);
+  border-radius: 9px;
+  background: transparent;
+  color: #f6dfa0;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
 }
 
 /* ---------- Setup and lobby ---------- */
@@ -817,30 +954,13 @@
   }
 }
 
-@media (max-width: 640px) {
-  /* The top bar is full: the emblem alone opens the captain card */
-  .captain-hud-pill {
-    min-width: 40px;
-    width: 40px;
-    height: 34px;
-    padding: 0;
-    justify-content: center;
-  }
-  .captain-hud-pill strong {
-    display: none;
-  }
-  .captain-hud-pill svg {
-    width: 22px;
-    height: 22px;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .menu-drift,
   .menu-ship,
   .menu-cloud,
   .setup-panel,
   .captain-sheet-sway > div,
+  .connection-light,
   .intro-splash * {
     animation: none;
   }

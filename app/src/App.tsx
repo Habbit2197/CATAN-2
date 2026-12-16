@@ -12,7 +12,10 @@ import type {
   PlacedBuilding,
 } from './components/HexBoard.tsx';
 import { DiscardModal } from './components/hud/DiscardModal.tsx';
+import { describeBotActivity } from './components/hud/botActivity.ts';
+import type { BotActivity } from './components/hud/botActivity.ts';
 import {
+  BotActivityPill,
   EventToasts,
   LogRow,
   LogTicker,
@@ -98,6 +101,7 @@ import type {
 } from './core/types.ts';
 import { useMultiplayerGame } from './hooks/useMultiplayerGame.ts';
 import type { MultiplayerGameAction } from './hooks/useMultiplayerGame.ts';
+import { recordFinishedMatch } from './utils/playerStats.ts';
 import {
   initOceanAmbience,
   isSoundMuted,
@@ -149,6 +153,12 @@ const BUILD_ACTIONS: readonly BuildActionDef[] = [
     cost: CITY_COST,
   },
 ];
+
+/** How long the dice spotlight lasts; matches the fade in `.board-fx-produce`. */
+const PRODUCTION_HIGHLIGHT_MS = 2400;
+const BOT_STEP_MS = 360;
+/** Longer beat after a visible bot move, so its indicator can be read. */
+const BOT_STEP_AFTER_ACTIVITY_MS = 900;
 
 const COST_CARD_ORDER: readonly CostCardType[] = [
   'route',
@@ -613,7 +623,8 @@ function RobberStealModal({
 
 export function App() {
   const mp = useMultiplayerGame();
-  const [isIntroDone, setIsIntroDone] = useState(false);
+  // No intro after a reload in the middle of an online match
+  const [isIntroDone, setIsIntroDone] = useState(mp.isResuming);
   const finishIntro = useCallback(() => setIsIntroDone(true), []);
   const [localGameState, setLocalGameState] = useState<GameState | null>(null);
   const [isRollingDice, setIsRollingDice] = useState(false);
@@ -632,12 +643,22 @@ export function App() {
   const [pendingPlacement, setPendingPlacement] = useState<GhostPiece | null>(null);
   const [toasts, setToasts] = useState<readonly GameToast[]>([]);
   const toastIdRef = useRef(0);
+  const [botActivity, setBotActivity] = useState<BotActivity | null>(null);
+  const clearBotActivity = useCallback(() => setBotActivity(null), []);
 
   const rollTimerRef = useRef<number | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const lastSeenRollIdRef = useRef<number>(0);
   const lastSeenTradeIdRef = useRef<string | null>(null);
   const victoryPlayedRef = useRef<boolean>(false);
+  const lastSeenStealRef = useRef<number | null>(null);
+  const lastSeenAbilityRef = useRef<number | null>(null);
+  const titleOwnersRef = useRef<{ route: string | null; army: string | null }>({
+    route: null,
+    army: null,
+  });
+  const prevLocalStateRef = useRef<GameState | null>(null);
+  const botStepDelayRef = useRef(BOT_STEP_MS);
 
   useEffect(() => initOceanAmbience(), []);
 
@@ -676,6 +697,22 @@ export function App() {
       clearTimers();
     };
   }, []);
+
+  // Entering a match (new, or rejoined after a reload): what already happened is not
+  // news. Declared before the effects below so they see these refs up to date.
+  const hasGame = gameState !== null;
+  useEffect(() => {
+    if (!gameState) return;
+    lastSeenRollIdRef.current = gameState.lastRoll?.rollId ?? 0;
+    lastSeenStealRef.current = gameState.lastSteal?.id ?? null;
+    lastSeenAbilityRef.current = gameState.lastCaptainAbility?.id ?? null;
+    titleOwnersRef.current = {
+      route: gameState.longestRoadOwnerId,
+      army: gameState.largestArmyOwnerId,
+    };
+    victoryPlayedRef.current = gameState.phase === 'GAME_OVER';
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasGame]);
 
   // Flash producing hexes and trigger corsair sound whenever a new roll arrives
   const latestRollId = gameState?.lastRoll?.rollId ?? 0;
@@ -717,7 +754,7 @@ export function App() {
       highlightTimerRef.current = window.setTimeout(() => {
         setHighlightedHexIds([]);
         highlightTimerRef.current = null;
-      }, 2500);
+      }, PRODUCTION_HIGHLIGHT_MS);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [latestProducingIds, latestRollId, latestRollTotal]);
@@ -732,9 +769,34 @@ export function App() {
     }
   }, [currentPhase]);
 
+  // Personal record: finished matches only. Pass & play is skipped because several
+  // people share the device and there is no single "player" to credit.
+  const matchRecordedRef = useRef(false);
+  const onlinePlayerId = mp.playerId;
+  const onlineRoomCode = mp.room?.code ?? null;
+  useEffect(() => {
+    if (!gameState || gameState.phase !== 'GAME_OVER') {
+      matchRecordedRef.current = false;
+      return;
+    }
+    if (matchRecordedRef.current) return;
+    const humans = gameState.players.filter((p) => !p.isBot);
+    const me = isOnline
+      ? gameState.players.find((p) => p.id === onlinePlayerId)
+      : humans.length === 1
+        ? humans[0]
+        : undefined;
+    if (!me || (isOnline && !onlineRoomCode)) return;
+    matchRecordedRef.current = true;
+    recordFinishedMatch({
+      captainId: me.captainId,
+      won: gameState.winnerId === me.id,
+      matchId: isOnline ? `${onlineRoomCode}:${gameState.nextLogId}` : null,
+    });
+  }, [gameState, isOnline, onlinePlayerId, onlineRoomCode]);
+
   // Corsair robbery: animate the stolen card between scoreboard chips
   const lastStealId = gameState?.lastSteal?.id ?? null;
-  const lastSeenStealRef = useRef<number | null>(lastStealId);
   const [stealFx, setStealFx] = useState<GameState['lastSteal']>(null);
   useEffect(() => {
     if (lastStealId === null || lastStealId === lastSeenStealRef.current) return;
@@ -754,7 +816,6 @@ export function App() {
 
   // Captain abilities: shimmering toast in the captain's colour
   const lastAbilityId = gameState?.lastCaptainAbility?.id ?? null;
-  const lastSeenAbilityRef = useRef<number | null>(lastAbilityId);
   useEffect(() => {
     if (lastAbilityId === null || lastAbilityId === lastSeenAbilityRef.current) return;
     lastSeenAbilityRef.current = lastAbilityId;
@@ -763,6 +824,8 @@ export function App() {
     const captain = CAPTAINS[ability.captainId];
     const owner = gameState?.players.find((p) => p.id === ability.playerId);
     playCaptainAbility();
+    // Bots announce theirs in the activity pill
+    if (owner?.isBot) return;
     pushToast({
       icon: 'spark',
       tone: 'ability',
@@ -776,7 +839,6 @@ export function App() {
   // Titles (Gran Ruta Comercial / Mayor Ejército) changing hands
   const routeOwnerId = gameState?.longestRoadOwnerId ?? null;
   const armyOwnerId = gameState?.largestArmyOwnerId ?? null;
-  const titleOwnersRef = useRef({ route: routeOwnerId, army: armyOwnerId });
   useEffect(() => {
     const prev = titleOwnersRef.current;
     titleOwnersRef.current = { route: routeOwnerId, army: armyOwnerId };
@@ -871,6 +933,16 @@ export function App() {
     };
   }, [activeTradeOfferObj, isOnline, localGameState]);
 
+  // Announce visible bot moves and give the player time to read them. Declared before
+  // the bot loop below, which uses the delay set here.
+  useEffect(() => {
+    const prev = prevLocalStateRef.current;
+    prevLocalStateRef.current = localGameState;
+    const activity = prev && localGameState ? describeBotActivity(prev, localGameState) : null;
+    botStepDelayRef.current = activity ? BOT_STEP_AFTER_ACTIVITY_MS : BOT_STEP_MS;
+    if (activity) setBotActivity(activity);
+  }, [localGameState]);
+
   // Automated AI Bot turn execution in Local Vs-Bots mode (pauses while trade offer open)
   useEffect(() => {
     if (
@@ -893,7 +965,7 @@ export function App() {
         if (!getActivePlayer(prev).isBot) return prev;
         return stepBot(prev);
       });
-    }, 360);
+    }, botStepDelayRef.current);
 
     return () => {
       window.clearTimeout(timer);
@@ -913,6 +985,7 @@ export function App() {
     setIsLogOpen(false);
     setIsCardsOpen(false);
     setIsCaptainInfoOpen(false);
+    setBotActivity(null);
     setLocalGameState(
       createGameState(
         generateBoard(Math.random, options.mapMode),
@@ -1367,7 +1440,20 @@ export function App() {
   const viewerOwes = pendingDiscards[hudPlayer.id];
   const coarse = isCoarsePointer();
 
+  const payingHexCount = highlightedHexIds.filter((id) =>
+    gameState.board.hexesById[id]?.vertexIds.some((vId) => gameState.buildings[vId]),
+  ).length;
+
   const phaseInfo: PhaseInfo = (() => {
+    if (isOnline && !mp.connected) {
+      return {
+        step: 'Sin conexión',
+        title: 'Reconectando…',
+        hint: 'Tu puesto en la partida está guardado',
+        icon: 'compass',
+        tone: 'alert',
+      };
+    }
     if (gameState.phase === 'GAME_OVER') {
       return { step: 'Fin de la travesía', title: 'Partida finalizada', icon: 'trophy', tone: 'waiting' };
     }
@@ -1422,7 +1508,10 @@ export function App() {
       return {
         step: phaseLabel,
         title: `¡Salió ${gameState.lastRoll.total}!`,
-        hint: `${highlightedHexIds.length} ${highlightedHexIds.length === 1 ? 'enclave produce' : 'enclaves producen'}`,
+        hint:
+          payingHexCount === 0
+            ? 'Nadie tiene puertos en esas islas'
+            : `${payingHexCount} ${payingHexCount === 1 ? 'isla produce' : 'islas producen'}`,
         icon: 'dice',
         tone: 'mine',
       };
@@ -1713,6 +1802,10 @@ export function App() {
             </PhaseBar>
           </div>
         </div>
+
+        {botActivity && (
+          <BotActivityPill key={botActivity.id} activity={botActivity} onDone={clearBotActivity} />
+        )}
 
         {/* Ghost-piece confirmation (touch) */}
         {pendingPlacement && isMyTurn && (

@@ -289,13 +289,14 @@
 
 .board-fx-dim {
   z-index: 2;
-  animation: fxFadeIn 0.28s ease-out both;
+  animation: dimSpotlight 2.4s ease-in-out both;
 }
 
 .board-fx-produce {
   z-index: 3;
   will-change: opacity;
-  animation: produceFlash 0.9s ease-out both, producePulse 1.1s 0.9s ease-in-out infinite alternate;
+  /* Same length as PRODUCTION_HIGHLIGHT_MS in App.tsx */
+  animation: produceSpotlight 2.4s ease-in-out both;
 }
 
 .board-fx-pulse {
@@ -308,33 +309,30 @@
   z-index: 5;
 }
 
-@keyframes fxFadeIn {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-@keyframes produceFlash {
-  0% {
-    opacity: 0;
-  }
-  25% {
-    opacity: 1;
-  }
+/* Both fade out by themselves, so the board never snaps back */
+@keyframes dimSpotlight {
+  0%,
   100% {
-    opacity: 0.75;
+    opacity: 0;
+  }
+  12%,
+  78% {
+    opacity: 1;
   }
 }
 
-@keyframes producePulse {
-  from {
-    opacity: 0.75;
+@keyframes produceSpotlight {
+  0%,
+  100% {
+    opacity: 0;
   }
-  to {
-    opacity: 0.35;
+  10%,
+  58% {
+    opacity: 1;
+  }
+  34%,
+  80% {
+    opacity: 0.5;
   }
 }
 
@@ -3131,5 +3129,90 @@
   .phase-bar:has(.pill-cancel-btn) .phase-bar-text strong {
     white-space: normal;
     line-height: 1.05;
+  }
+}
+
+@media (max-width: 640px) {
+  /* The top bar is full: the emblem alone opens the captain card */
+  .captain-hud-pill {
+    min-width: 40px;
+    width: 40px;
+    height: 34px;
+    padding: 0;
+    justify-content: center;
+  }
+  .captain-hud-pill strong {
+    display: none;
+  }
+  .captain-hud-pill svg {
+    width: 22px;
+    height: 22px;
+  }
+}
+
+/* =========================================================
+   Bot activity pill: just below the dice and phase bar
+   ========================================================= */
+.bot-activity {
+  position: absolute;
+  top: 72px;
+  left: 0;
+  right: 0;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px 4px 9px;
+  border: 1px solid rgba(201, 162, 83, 0.55);
+  border-radius: 999px;
+  background: rgba(24, 16, 10, 0.9);
+  color: #efe3c4;
+  font-size: 0.76rem;
+  line-height: 1.3;
+  pointer-events: none;
+  z-index: 13;
+  animation: botActivity 2s ease-out both;
+}
+
+.bot-activity .mini-dot,
+.bot-activity strong {
+  flex: 0 0 auto;
+  margin: 0;
+}
+
+.bot-activity-icon {
+  flex: 0 0 auto;
+  display: grid;
+  color: #e2c27a;
+}
+
+.bot-activity-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@keyframes botActivity {
+  0% {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  10%,
+  82% {
+    opacity: 1;
+    transform: none;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .board-fx-dim,
+  .bot-activity {
+    animation: none;
   }
 }
