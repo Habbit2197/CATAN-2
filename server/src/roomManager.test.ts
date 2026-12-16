@@ -7,6 +7,7 @@ import {
   TRADE_ACTION_TYPES,
 } from '../../app/src/core/gameEngine.ts';
 import type { GameState, ResourceHand } from '../../app/src/core/types.ts';
+import { REACTION_COOLDOWN_MS, REACTIONS } from '../../app/src/core/reactions.ts';
 import { RoomManager } from './roomManager.ts';
 
 function createSeededRng(seed: number): () => number {
@@ -156,6 +157,92 @@ describe('authoritative RoomManager', () => {
     expect(state?.victoryTarget).toBe(12);
     expect(state?.board.mapMode).toBe('random');
     expect(() => manager.updateRoomOptions(room.code, 'p1', { victoryTarget: 8 })).toThrow();
+  });
+
+  it('plays the fog scenario without telling anyone what it hides', () => {
+    const manager = new RoomManager(createSeededRng(8));
+    const { room } = manager.createRoom('sock-1', 'Elena', 3, 'shipowner', { mapMode: 'fog' });
+    expect(room.options.mapMode).toBe('fog');
+    expect(room.players[0].captainId).toBe('shipowner');
+    manager.joinRoom('sock-2', room.code, 'Mateo');
+    expect(manager.selectCaptain(room.code, 'p2', 'astronomer').players[1].captainId).toBe('astronomer');
+    manager.setReady(room.code, 'p2', true);
+
+    const started = manager.startGame(room.code, 'p1').stateBySocketId;
+    const board = started.get('sock-1')!.board;
+    const isMasked = (hex: (typeof board.hexes)[number]) =>
+      hex.terrain === 'desert' && hex.numberToken === null;
+    for (const state of started.values()) {
+      const hidden = state.board.hexes.filter((h) => h.isHidden);
+      expect(hidden).toHaveLength(12);
+      expect(hidden.every(isMasked)).toBe(true);
+      expect(hidden.every((h) => isMasked(state.board.hexesById[h.id]))).toBe(true);
+    }
+
+    const corner = board.vertices.find((v) => v.adjacentHexIds.length === 1)!;
+    const update = manager.handlePlayerAction(room.code, 'p1', {
+      type: 'place_setup_settlement',
+      vertexId: corner.id,
+    });
+    for (const state of update.stateBySocketId.values()) {
+      const found = state.board.hexesById[corner.adjacentHexIds[0]];
+      expect(found.isHidden).toBeUndefined();
+      expect(isMasked(found)).toBe(false);
+      expect(state.board.hexes.filter((h) => h.isHidden)).toHaveLength(11);
+      expect(state.lastDiscovery?.playerId).toBe('p1');
+      expect(state.players[0].publicResourceCount).toBe(1);
+    }
+  });
+
+  it('starts the obsidian isle and keeps the default captains for bots', () => {
+    const manager = new RoomManager(createSeededRng(9));
+    const { room } = manager.createRoom('sock-1', 'Elena', 4, 'astronomer', { mapMode: 'obsidian_isle' });
+    for (let i = 0; i < 3; i++) manager.addBot(room.code, 'p1', 'navigator');
+    expect(manager.getRoomSnapshot(room.code)?.players.map((p) => p.captainId)).toEqual([
+      'astronomer',
+      'cartographer',
+      'merchant',
+      'forger',
+    ]);
+    const state = manager.startGame(room.code, 'p1').stateBySocketId.get('sock-1');
+    expect(state?.board.hexes.filter((h) => h.isRich)).toHaveLength(1);
+  });
+
+  it('relays quick reactions from any seat without touching the game', () => {
+    let now = 1_000;
+    const manager = new RoomManager(createSeededRng(11), () => now);
+    const { room } = manager.createRoom('sock-1', 'Elena', 3);
+    manager.joinRoom('sock-2', room.code, 'Mateo');
+    expect(() => manager.sendReaction(room.code, 'p1', 'good_deal')).toThrow(/no ha comenzado/);
+    manager.setReady(room.code, 'p2', true);
+    manager.startGame(room.code, 'p1');
+    // It is p1's turn, but p2 may talk
+    const before = JSON.stringify(manager.getRoomSnapshot(room.code));
+    for (const { id } of REACTIONS) {
+      expect(manager.sendReaction(room.code, 'p2', id)).toEqual({ playerId: 'p2', reactionId: id });
+      now += REACTION_COOLDOWN_MS;
+    }
+    expect(JSON.stringify(manager.getRoomSnapshot(room.code))).toBe(before);
+  });
+
+  it('rejects unknown reactions, strangers and floods', () => {
+    let now = 1_000;
+    const manager = new RoomManager(createSeededRng(12), () => now);
+    const { room } = manager.createRoom('sock-1', 'Elena', 3);
+    manager.addBot(room.code, 'p1', 'navigator');
+    manager.startGame(room.code, 'p1');
+
+    for (const invalid of ['<b>hola</b>', '', undefined, null, 'toString']) {
+      expect(() => manager.sendReaction(room.code, 'p1', invalid as never)).toThrow(/no válida/);
+    }
+    expect(() => manager.sendReaction(room.code, 'p4', 'good_deal')).toThrow();
+    expect(() => manager.sendReaction('ZZZZ', 'p1', 'good_deal')).toThrow();
+
+    manager.sendReaction(room.code, 'p1', 'good_deal');
+    now += REACTION_COOLDOWN_MS - 1;
+    expect(() => manager.sendReaction(room.code, 'p1', 'well_played')).toThrow(/Espera/);
+    now += 1;
+    expect(manager.sendReaction(room.code, 'p1', 'well_played').reactionId).toBe('well_played');
   });
 
   it('keeps defaults for clients that do not send options', () => {

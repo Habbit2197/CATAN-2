@@ -8,7 +8,7 @@ import { ResourceIcon } from './ResourceIcon.tsx';
 import { RESOURCE_META } from './resourceMeta.ts';
 
 export type CostCardType = 'route' | 'port' | 'citadel' | 'maneuver';
-export type ManeuverKind = 'corsair' | 'tradewind' | 'chart' | 'expedition';
+export type ManeuverKind = 'corsair' | 'tradewind' | 'chart' | 'monopoly' | 'expedition';
 
 export type GameCardProps =
   | {
@@ -45,6 +45,8 @@ export type GameCardProps =
       /** 'sm' shows name and emblem only; 'xl' adds the title and the full ability. */
       readonly size?: 'sm' | 'xl';
       readonly isActive?: boolean;
+      /** Requirement still to be met; the card then only explains itself. */
+      readonly lockedHint?: string;
       readonly className?: string;
       readonly style?: CSSProperties;
       readonly onClick?: () => void;
@@ -143,6 +145,13 @@ const MANEUVER_INFO: Readonly<
     effectLines: ['Toma 2 recursos de la', 'reserva del archipiélago.'],
     bgTop: '#164e3f',
     bgBottom: '#09241d',
+  },
+  monopoly: {
+    title: 'Monopolio',
+    tag: 'Comercio',
+    effectLines: ['Reúne todas las cartas', 'de un recurso que elijas.'],
+    bgTop: '#5a3d12',
+    bgBottom: '#2a1b07',
   },
   expedition: {
     title: 'Gran Expedición',
@@ -687,6 +696,15 @@ function ManeuverFrontArt({
             <path d="M-10,-2 L14,6" stroke="#b91c1c" strokeWidth="2" strokeDasharray="3 2" />
           </g>
         )}
+        {kind === 'monopoly' && (
+          <g>
+            <path d="M-40,-26 -20,-12 M40,-26 20,-12 M0,-38 0,-20" fill="none" stroke="#f6dfa0" strokeWidth="2.4" strokeDasharray="4 3" strokeLinecap="round" />
+            <path d="M-26,-2 Q-26,-14 0,-14 Q26,-14 26,-2 Z" fill="#8a5a24" stroke="#f6dfa0" strokeWidth="1.4" />
+            <rect x="-26" y="-2" width="52" height="28" rx="2" fill="#6e4318" stroke="#f6dfa0" strokeWidth="1.4" />
+            <path d="M-14,-13 V26 M14,-13 V26" stroke="#d4a644" strokeWidth="3" />
+            <circle cy="5" r="6" fill="#fbbf24" stroke="#fef3c7" strokeWidth="1.2" />
+          </g>
+        )}
         {kind === 'expedition' && (
           <g>
             <polygon points="0,-32 9,-10 32,-10 14,4 20,26 0,13 -20,26 -14,4 -32,-10 -9,-10" fill="#fbbf24" stroke="#fef3c7" strokeWidth="1.4" />
@@ -732,6 +750,8 @@ const CAPTAIN_INK: Readonly<Record<CaptainId, string>> = {
   merchant: '#6d4a12',
   forger: '#41306b',
   lookout: '#7c1f30',
+  shipowner: '#0f4f4a',
+  astronomer: '#2a3568',
 };
 
 const CARD_SERIF = "'Cormorant Garamond', Georgia, serif";
@@ -854,12 +874,12 @@ function CaptainCard(props: CaptainCardProps) {
   const shared = {
     className: `game-card game-card-captain game-card-${size} ${
       props.isActive ? 'is-elevated' : ''
-    } ${props.className ?? ''}`,
+    } ${props.lockedHint ? 'is-locked' : ''} ${props.className ?? ''}`,
     style: props.style,
     onPointerMove: tiltCard,
     onPointerLeave: resetTilt,
     onPointerCancel: resetTilt,
-    'aria-label': `${captain.name}, ${captain.title}. ${captain.description}`,
+    'aria-label': `${captain.name}, ${captain.title}. ${props.lockedHint ? `${props.lockedHint} ` : ''}${captain.description}`,
   };
 
   return props.onClick ? (

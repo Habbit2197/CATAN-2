@@ -20,6 +20,7 @@ import {
 import type { ResourceCost } from '../../core/gameEngine.ts';
 import { VICTORY_TARGETS } from '../../core/gameOptions.ts';
 import type { ResourceType } from '../../core/types.ts';
+import { getMissingMedal } from '../../utils/achievements.ts';
 import { playUiTap } from '../../utils/soundEffects.ts';
 import { CaptainEmblem } from '../CaptainEmblem.tsx';
 import { GameIcon } from '../hud/GameIcons.tsx';
@@ -128,7 +129,7 @@ function GuideContent({ tab }: { readonly tab: GuideTab }) {
             Hasta {MAX_CITIES_PER_PLAYER}. Mejora un puerto tuyo.
           </Row>
           <Row icon={<GameIcon name="card" size={18} />} title="Maniobra" aside={<Cost cost={MANEUVER_COST} />}>
-            Una por turno, y nunca en el que la compras.
+            Una por turno, y nunca en el que la compras (salvo El Astrónomo).
           </Row>
           <li className="guide-legend">
             {(Object.keys(RESOURCE_META) as ResourceType[]).map((res) => (
@@ -160,21 +161,31 @@ function GuideContent({ tab }: { readonly tab: GuideTab }) {
     case 'captains':
       return (
         <ul>
-          {CAPTAIN_ORDER.map((id) => (
-            <Row
-              key={id}
-              icon={<CaptainEmblem captainId={id} size={22} />}
-              title={CAPTAINS[id].name}
-            >
-              {CAPTAINS[id].description}
-            </Row>
-          ))}
+          {CAPTAIN_ORDER.map((id) => {
+            const medal = getMissingMedal(id, {});
+            return (
+              <Row
+                key={id}
+                icon={<CaptainEmblem captainId={id} size={22} />}
+                title={CAPTAINS[id].name}
+              >
+                {CAPTAINS[id].description}
+                {medal && ` Se desbloquea con la medalla «${medal.name}».`}
+              </Row>
+            );
+          })}
         </ul>
       );
   }
 }
 
-export function HowToPlayModal({ onClose }: { readonly onClose: () => void }) {
+export function HowToPlayModal({
+  onClose,
+  onStartGuided,
+}: {
+  readonly onClose: () => void;
+  readonly onStartGuided: () => void;
+}) {
   const [tab, setTab] = useState<GuideTab>('goal');
 
   useEffect(() => {
@@ -223,6 +234,11 @@ export function HowToPlayModal({ onClose }: { readonly onClose: () => void }) {
         <div id="guide-panel" className="guide-body" role="tabpanel" aria-labelledby={`guide-tab-${tab}`}>
           <GuideContent tab={tab} />
         </div>
+        <footer className="panel-foot">
+          <button type="button" className="primary-cta-btn cta-roll" onClick={onStartGuided}>
+            Partida guiada
+          </button>
+        </footer>
       </div>
     </div>
   );

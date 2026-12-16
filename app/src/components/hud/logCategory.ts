@@ -20,7 +20,7 @@ const RULES: readonly (readonly [RegExp, LogCategory])[] = [
   [/^tiró/i, 'roll'],
   [/^(jugó|adquirió)/i, 'card'],
   [/gana la partida|^(reclama|pierde|obtiene)/i, 'honour'],
-  [/^(fundó|trazó|erigió|amplió)/i, 'build'],
+  [/^(fundó|trazó|erigió|amplió|descubrió)/i, 'build'],
   [/corsario|robó|robar|^descartó/i, 'corsair'],
   [/intercamb|canjeó|oferta|contraofertó/i, 'trade'],
 ];

@@ -1,5 +1,6 @@
 import { CAPTAIN_ORDER, CAPTAINS } from './captains.ts';
 import type { CaptainId } from './captains.ts';
+import { getHexYield } from './hexMath.ts';
 import type {
   Building,
   DiceRoll,
@@ -77,7 +78,7 @@ const RESOURCE_LABELS: Readonly<Record<ResourceType, string>> = {
   ore: 'Obsidiana',
 };
 
-const TERRAIN_LABELS: Readonly<Record<TerrainType, string>> = {
+export const TERRAIN_LABELS: Readonly<Record<TerrainType, string>> = {
   wood: 'Selva',
   brick: 'Cantera',
   sheep: 'Pradera',
@@ -315,11 +316,14 @@ export interface PlayerGameSummary {
   readonly turnsPlayed: number;
   readonly resourcesCollected: number;
   readonly tradesClosed: number;
+  /** Cards taken with the corsair. */
+  readonly robberSteals: number;
 }
 
 export interface GameSummary {
   readonly turnsPlayed: number;
   readonly resourcesCollected: number;
+  readonly robberSteals: number;
   /** Deals closed at the table; a trade between two navigators counts once. */
   readonly tradesClosed: number;
   /** Winner first, then by victory points. */
@@ -335,6 +339,7 @@ export function getGameSummary(state: GameState): GameSummary {
     turnsPlayed: Math.floor((state.turnSequence + playerCount - 1 - index) / playerCount),
     resourcesCollected: player.stats.resourcesCollected,
     tradesClosed: player.stats.tradesMade + player.stats.tideTradesMade,
+    robberSteals: player.stats.robberSteals,
   }));
 
   const isWinner = (id: string) => id === state.winnerId;
@@ -359,6 +364,7 @@ export function getGameSummary(state: GameState): GameSummary {
   return {
     turnsPlayed: state.turnSequence,
     resourcesCollected: entries.reduce((sum, e) => sum + e.resourcesCollected, 0),
+    robberSteals: entries.reduce((sum, e) => sum + e.robberSteals, 0),
     tradesClosed: entries.reduce((sum, e) => sum + e.tradesClosed, 0) - sharedTrades,
     ranking,
   };
@@ -710,6 +716,60 @@ function updateLargestArmyAward(state: GameState): GameState {
   return { ...updatedState, ...logUpdate };
 }
 
+function describeHex(hex: HexTile): string {
+  const label = hex.isSea ? 'aguas abiertas' : TERRAIN_LABELS[hex.terrain];
+  return hex.numberToken ? `${label} (${hex.numberToken})` : label;
+}
+
+/**
+ * Clears the fog from the tiles next to a new route or port. Each one gives a resource to
+ * its finder, unless `paid` says the opening hand already included it.
+ */
+function discoverHexes(
+  state: GameState,
+  playerId: string,
+  hexIds: readonly string[],
+  paid: boolean = false,
+): GameState {
+  const found = hexIds
+    .map((id) => state.board.hexesById[id])
+    .filter((hex) => hex?.isHidden);
+  const player = state.players.find((p) => p.id === playerId);
+  if (found.length === 0 || !player) {
+    return state;
+  }
+
+  const foundIds = new Set(found.map((hex) => hex.id));
+  const hexes = state.board.hexes.map((hex): HexTile => {
+    if (!foundIds.has(hex.id)) return hex;
+    const { isHidden: _, ...revealed } = hex;
+    return revealed;
+  });
+  const gains = paid ? [] : found.flatMap(({ terrain }) => (terrain === 'desert' ? [] : [terrain]));
+  const reward =
+    gains.length > 0 ? ` Recibió ${gains.map((res) => RESOURCE_LABELS[res]).join(', ')}.` : '';
+
+  return {
+    ...state,
+    board: {
+      ...state.board,
+      hexes,
+      hexesById: Object.fromEntries(hexes.map((hex) => [hex.id, hex])),
+    },
+    players: updatePlayer(state.players, playerId, (p) => ({
+      ...p,
+      resources: gains.reduce((hand, res) => addResource(hand, res, 1), p.resources),
+      stats: { ...p.stats, resourcesCollected: p.stats.resourcesCollected + gains.length },
+    })),
+    lastDiscovery: { id: state.nextLogId, playerId, hexIds: [...foundIds] },
+    ...appendLog(
+      state,
+      player,
+      `Descubrió ${found.map(describeHex).join(' y ')} entre la niebla.${reward}`,
+    ),
+  };
+}
+
 function moveRobberOnBoard(board: GameBoard, targetHexId: string): GameBoard {
   const hexes: HexTile[] = board.hexes.map((hex) => ({
     ...hex,
@@ -826,6 +886,7 @@ export function createGameState(
     pendingDiscards: {},
     lastSteal: null,
     lastCaptainAbility: null,
+    lastDiscovery: null,
     activeTradeOffer: null,
     nextTradeId: 1,
     maneuverDeck: createManeuverDeck(rng),
@@ -861,6 +922,8 @@ export function getPlayerTradeRatio(
   const player = state.players.find((p) => p.id === playerId);
   let bestRatio: 2 | 3 | 4 =
     player?.captainId === 'merchant' ? 3 : BANK_TRADE_RATIO;
+  const hasDockDeal =
+    player?.captainId === 'shipowner' && player.captainUsedOnTurn !== state.turnSequence;
   for (const port of state.board.ports) {
     const hasAccess = port.vertexIds.some(
       (vId) => state.buildings[vId]?.ownerId === playerId,
@@ -868,7 +931,7 @@ export function getPlayerTradeRatio(
     if (!hasAccess) {
       continue;
     }
-    if (port.ratio === 2 && port.resource === resource) {
+    if (hasDockDeal || (port.ratio === 2 && port.resource === resource)) {
       return 2;
     }
     if (port.ratio === 3 && bestRatio > 3) {
@@ -1003,7 +1066,7 @@ export function getLegalRobberHexIds(state: GameState): string[] {
     return [];
   }
   return state.board.hexes
-    .filter((hex) => hex.id !== state.board.robberHexId)
+    .filter((hex) => hex.id !== state.board.robberHexId && !hex.isHidden)
     .map((hex) => hex.id);
 }
 
@@ -1053,7 +1116,7 @@ export function getPlayableManeuverCards(state: GameState): ManeuverCard[] {
     if (card.played || card.type === 'victory_point') {
       return false;
     }
-    if (card.boughtOnTurn >= state.turnSequence) {
+    if (card.boughtOnTurn >= state.turnSequence && active.captainId !== 'astronomer') {
       return false;
     }
     if (state.phase === 'ROLL_DICE' && card.type !== 'knight') {
@@ -1123,7 +1186,7 @@ export function placeSetupSettlement(
     `Fundó puerto inicial (+1 PV).${gainedMsg}`,
   );
 
-  return {
+  const founded: GameState = {
     ...state,
     players: nextPlayers,
     buildings: nextBuildings,
@@ -1131,6 +1194,12 @@ export function placeSetupSettlement(
     setupPendingVertexId: vertexId,
     ...logUpdate,
   };
+  return discoverHexes(
+    founded,
+    active.id,
+    state.board.verticesById[vertexId].adjacentHexIds,
+    state.phase === 'SETUP_ROUND_2',
+  );
 }
 
 export function placeSetupRoad(state: GameState, edgeId: string): GameState {
@@ -1192,7 +1261,7 @@ export function placeSetupRoad(state: GameState, edgeId: string): GameState {
 
   const logUpdate = appendLog(state, active, transitionNote, nextPhase);
 
-  return {
+  const charted: GameState = {
     ...state,
     players: nextPlayers,
     roads: nextRoads,
@@ -1202,6 +1271,7 @@ export function placeSetupRoad(state: GameState, edgeId: string): GameState {
     setupPendingVertexId: null,
     ...logUpdate,
   };
+  return discoverHexes(charted, active.id, state.board.edgesById[edgeId].adjacentHexIds);
 }
 
 export function rollDice(
@@ -1260,6 +1330,7 @@ export function rollDice(
     (hex) =>
       hex.numberToken === total &&
       hex.id !== state.board.robberHexId &&
+      !hex.isHidden &&
       hex.terrain !== 'desert',
   );
   const producingHexIds = producingHexes.map((hex) => hex.id);
@@ -1277,7 +1348,7 @@ export function rollDice(
       if (!building) {
         continue;
       }
-      const amount = building.type === 'city' ? 2 : 1;
+      const amount = getHexYield(hex, building.type);
       nextPlayers = updatePlayer(nextPlayers, building.ownerId, (player) => ({
         ...player,
         resources: addResource(player.resources, resource, amount),
@@ -1515,6 +1586,9 @@ export function moveRobber(
   if (!targetHex) {
     throw new Error('Hexágono destino no encontrado.');
   }
+  if (targetHex.isHidden) {
+    throw new Error('El corsario no puede adentrarse en la niebla.');
+  }
 
   const active = getActivePlayer(state);
   const nextBoard = moveRobberOnBoard(state.board, targetHexId);
@@ -1523,9 +1597,7 @@ export function moveRobber(
   const movedLog = appendLog(
     state,
     active,
-    `Movió el corsario a ${TERRAIN_LABELS[targetHex.terrain]}${
-      targetHex.numberToken ? ` (${targetHex.numberToken})` : ''
-    }.`,
+    `Movió el corsario a ${describeHex(targetHex)}.`,
   );
 
   const movedState: GameState = {
@@ -1675,7 +1747,12 @@ export function buildRoad(
       ? { ...rawNext, freeRoadsRemaining: 0 }
       : rawNext;
 
-  return applyVictoryCheck(updateLongestRoadAward(checkedFree));
+  const explored = discoverHexes(
+    checkedFree,
+    active.id,
+    state.board.edgesById[edgeId].adjacentHexIds,
+  );
+  return applyVictoryCheck(updateLongestRoadAward(explored));
 }
 
 export function buildSettlement(state: GameState, vertexId: string): GameState {
@@ -1719,7 +1796,12 @@ export function buildSettlement(state: GameState, vertexId: string): GameState {
   };
 
   // Building a settlement on an opponent's road can break Longest Road and shift the award!
-  return applyVictoryCheck(updateLongestRoadAward(withBuilding));
+  const explored = discoverHexes(
+    withBuilding,
+    active.id,
+    state.board.verticesById[vertexId].adjacentHexIds,
+  );
+  return applyVictoryCheck(updateLongestRoadAward(explored));
 }
 
 export function buildCity(state: GameState, vertexId: string): GameState {
@@ -1821,6 +1903,28 @@ export function playManeuverCard(
   cardId: string,
   options: PlayManeuverOptions = {},
 ): GameState {
+  const card = getActivePlayer(state).maneuverCards.find((c) => c.id === cardId);
+  const next = resolveManeuverCard(state, cardId, options);
+  if (!card || card.boughtOnTurn < state.turnSequence) {
+    return next;
+  }
+  // Only El Astrónomo gets here: anyone else has to wait for the next turn.
+  return {
+    ...next,
+    lastCaptainAbility: captainEvent(
+      state,
+      getActivePlayer(state).id,
+      'astronomer',
+      'Carta jugada al momento de comprarla',
+    ),
+  };
+}
+
+function resolveManeuverCard(
+  state: GameState,
+  cardId: string,
+  options: PlayManeuverOptions,
+): GameState {
   if (state.phase !== 'MAIN_ACTION' && state.phase !== 'ROLL_DICE') {
     throw new Error('No puedes jugar cartas de maniobra en esta fase.');
   }
@@ -1839,7 +1943,7 @@ export function playManeuverCard(
   if (card.type === 'victory_point') {
     throw new Error('Las cartas de Punto de Victoria permanecen ocultas y suman automáticamente.');
   }
-  if (card.boughtOnTurn >= state.turnSequence) {
+  if (card.boughtOnTurn >= state.turnSequence && active.captainId !== 'astronomer') {
     throw new Error('No puedes jugar una carta de maniobra en el mismo turno en que la compras.');
   }
   if (state.phase === 'ROLL_DICE' && card.type !== 'knight') {
@@ -2005,8 +2109,18 @@ export function tradeWithBank(
   }
 
   const usedPort = ratio < (active.captainId === 'merchant' ? 3 : BANK_TRADE_RATIO);
+  // A harbour that already gives 2:1 for this resource does not spend the ability.
+  const usedDockDeal =
+    active.captainId === 'shipowner' &&
+    ratio === 2 &&
+    !state.board.ports.some(
+      (port) =>
+        port.resource === giveResource &&
+        port.vertexIds.some((vId) => state.buildings[vId]?.ownerId === active.id),
+    );
   const nextPlayers = updatePlayer(state.players, active.id, (player) => ({
     ...player,
+    ...(usedDockDeal ? { captainUsedOnTurn: state.turnSequence } : {}),
     resources: addResource(
       addResource(player.resources, giveResource, -ratio),
       receiveResource,
@@ -2037,7 +2151,9 @@ export function tradeWithBank(
     players: nextPlayers,
     lastCaptainAbility: usedMerchantRate
       ? captainEvent(state, active.id, 'merchant', 'Cambio 3:1 del Mercader')
-      : state.lastCaptainAbility,
+      : usedDockDeal
+        ? captainEvent(state, active.id, 'shipowner', 'Cambio 2:1 en sus muelles')
+        : state.lastCaptainAbility,
     ...logUpdate,
   };
 }
@@ -2479,8 +2595,19 @@ export function endTurn(state: GameState): GameState {
   });
 }
 
+/** Tiles under the fog travel without their terrain or token: nobody has seen them. */
+function maskHiddenHexes(board: GameBoard): GameBoard {
+  if (!board.hexes.some((hex) => hex.isHidden)) {
+    return board;
+  }
+  const hexes = board.hexes.map(
+    (hex): HexTile => (hex.isHidden ? { ...hex, terrain: 'desert', numberToken: null } : hex),
+  );
+  return { ...board, hexes, hexesById: Object.fromEntries(hexes.map((hex) => [hex.id, hex])) };
+}
+
 /**
- * Masks private rival state (exact hand cards, unplayed maneuver cards, deck order)
+ * Masks private state (rival hands, unplayed maneuver cards, deck order, fog)
  * before transmitting GameState over multiplayer sockets.
  */
 export function filterStateForPlayer(
@@ -2550,6 +2677,7 @@ export function filterStateForPlayer(
 
   return {
     ...state,
+    board: maskHiddenHexes(state.board),
     robberInspectableResources,
     lastSteal,
     maneuverDeck: maskedDeck,

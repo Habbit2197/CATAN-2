@@ -12,6 +12,8 @@ export interface HexGeo {
   readonly id: string;
   readonly terrain: TerrainType;
   readonly token: number | null;
+  readonly surface: 'land' | 'sea' | 'fog';
+  readonly isRich: boolean;
   readonly cx: number;
   readonly cy: number;
   readonly corners: readonly Point2D[];
@@ -68,7 +70,7 @@ export function pointsToString(points: readonly Point2D[]): string {
 /** Changes only when the island layout changes (not on every socket update). */
 export function getBoardSignature(board: GameBoard): string {
   return `${board.radius}|${board.hexes
-    .map((h) => `${h.id}:${h.terrain}:${h.numberToken ?? '-'}`)
+    .map((h) => `${h.id}:${h.isHidden ? 'fog' : `${h.isSea ? 'sea' : h.terrain}:${h.numberToken ?? '-'}`}`)
     .join(',')}|${board.ports.map((p) => p.id).join(',')}`;
 }
 
@@ -123,7 +125,9 @@ export function buildBoardGeometry(board: GameBoard, hexSize: number): BoardGeom
       return {
         id: hex.id,
         terrain: hex.terrain,
-        token: hex.numberToken,
+        token: hex.isHidden ? null : hex.numberToken,
+        surface: (hex.isHidden ? 'fog' : hex.isSea ? 'sea' : 'land') as HexGeo['surface'],
+        isRich: hex.isRich === true,
         cx: center.x,
         cy: center.y,
         corners,

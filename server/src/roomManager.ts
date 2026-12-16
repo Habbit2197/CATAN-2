@@ -44,6 +44,8 @@ import {
 } from '../../app/src/core/gameOptions.ts';
 import type { GameOptions } from '../../app/src/core/gameOptions.ts';
 import { generateBoard } from '../../app/src/core/hexMath.ts';
+import { getReactionText, REACTION_COOLDOWN_MS } from '../../app/src/core/reactions.ts';
+import type { ReactionEvent, ReactionId } from '../../app/src/core/reactions.ts';
 import type { BotLevel, GameState, PlayerConfig } from '../../app/src/core/types.ts';
 import type {
   ClientGameAction,
@@ -63,6 +65,8 @@ interface InternalRoomPlayer {
   ready: boolean;
   /** Set for seats played by the server. */
   readonly botLevel: BotLevel | null;
+  /** Time of the last reaction, to keep one player from flooding the table. */
+  lastReactionAt?: number;
 }
 
 interface InternalRoom {
@@ -675,6 +679,34 @@ export class RoomManager {
     }
 
     return this.commit(room, nextState);
+  }
+
+  /**
+   * Validates a quick reaction and returns what to broadcast. Not part of the game state:
+   * anyone can react at any time, and nothing is kept for those who join later.
+   */
+  public sendReaction(
+    roomCode: string,
+    playerId: string,
+    reactionId: ReactionId,
+  ): ReactionEvent {
+    const room = this.rooms.get(roomCode.toUpperCase());
+    const player = room?.players.find((p) => p.id === playerId);
+    if (!room || !player) {
+      throw new Error('Sala no encontrada.');
+    }
+    if (room.gameState === null) {
+      throw new Error('La partida aún no ha comenzado.');
+    }
+    if (getReactionText(reactionId) === null) {
+      throw new Error('Reacción no válida.');
+    }
+    const now = this.now();
+    if (player.lastReactionAt !== undefined && now - player.lastReactionAt < REACTION_COOLDOWN_MS) {
+      throw new Error('Espera un momento antes de enviar otra reacción.');
+    }
+    player.lastReactionAt = now;
+    return { playerId, reactionId };
   }
 
   private commit(room: InternalRoom, nextState: GameState): GameUpdate {

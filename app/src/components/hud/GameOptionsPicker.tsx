@@ -12,6 +12,13 @@ const TARGET_LABELS: Readonly<Record<VictoryTarget, string>> = {
 const MAP_LABELS: Readonly<Record<MapMode, { readonly title: string; readonly hint: string }>> = {
   balanced: { title: 'Equilibrado', hint: 'Sin 6 y 8 juntos' },
   random: { title: 'Aleatorio', hint: 'Todo al azar' },
+  fog: { title: 'Niebla de Alta Mar', hint: 'Explora la costa' },
+  obsidian_isle: { title: 'Isla de Obsidiana', hint: 'Disputa el centro' },
+};
+
+const MAP_NOTES: Readonly<Partial<Record<MapMode, string>>> = {
+  fog: 'La costa empieza oculta. Construye junto a una loseta para descubrirla y recibir 1 recurso de ella.',
+  obsidian_isle: 'El volcán central, con un 6 o un 8, produce el doble. Lo rodean aguas y arrecifes que no producen.',
 };
 
 const TURN_LIMIT_LABELS: Readonly<Record<TurnLimit, { readonly title: string; readonly hint: string }>> = {
@@ -59,7 +66,7 @@ export function GameOptionsPicker({
       <span className="trade-label" id="opt-map-label">
         Mapa
       </span>
-      <div className="option-row" role="group" aria-labelledby="opt-map-label">
+      <div className="option-row is-pairs" role="group" aria-labelledby="opt-map-label">
         {MAP_MODES.map((mode) => (
           <button
             key={mode}
@@ -74,6 +81,12 @@ export function GameOptionsPicker({
           </button>
         ))}
       </div>
+
+      {MAP_NOTES[value.mapMode] && (
+        <small className="options-note" aria-live="polite">
+          {MAP_NOTES[value.mapMode]}
+        </small>
+      )}
 
       {withTurnLimit && (
         <>

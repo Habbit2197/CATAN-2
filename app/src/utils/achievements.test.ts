@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createGameState, DEFAULT_PLAYER_PRESETS, tradeWithBank } from '../core/gameEngine.ts';
+import { CAPTAIN_ORDER, STARTER_CAPTAINS } from '../core/captains.ts';
 import { generateBoard } from '../core/hexMath.ts';
 import type { GameState, PlayerState } from '../core/types.ts';
 import {
   ACHIEVEMENTS,
   evaluateAchievements,
+  getCaptainUnlockedBy,
+  getMissingMedal,
   readUnlockedAchievements,
   unlockAchievements,
 } from './achievements.ts';
@@ -67,6 +70,22 @@ describe('achievements', () => {
   it('does not assume "no ports" when the server does not report it', () => {
     const { portTradesMade: _, ...stats } = won.players[0].stats;
     expect(evaluateAchievements(patchMe(won, { stats }), 'p1')).not.toContain('no_ports');
+  });
+
+  it('opens the two extra captains with their medals and leaves the starters free', () => {
+    expect(CAPTAIN_ORDER.filter((id) => getMissingMedal(id, {}) === null)).toEqual(STARTER_CAPTAINS);
+    expect(getMissingMedal('shipowner', {})?.id).toBe('win_merchant');
+    expect(getMissingMedal('astronomer', {})?.id).toBe('dominion');
+    expect(getMissingMedal('shipowner', { win_merchant: 1 })).toBeNull();
+    expect(getMissingMedal('shipowner', { dominion: 1 })).not.toBeNull();
+    expect(getMissingMedal('astronomer', { dominion: 1 })).toBeNull();
+    expect(getCaptainUnlockedBy('dominion')).toBe('astronomer');
+    expect(getCaptainUnlockedBy('swift')).toBeNull();
+  });
+
+  it('gives an extra captain every medal but a captain one', () => {
+    const earned = evaluateAchievements(patchMe(won, { captainId: 'astronomer' }), 'p1');
+    expect(earned).toEqual(['no_ports', 'beat_strategist']);
   });
 
   it('unlocks each medal once and survives corrupt storage', () => {

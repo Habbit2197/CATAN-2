@@ -4,7 +4,7 @@ import type { MapMode } from './types.ts';
 export const VICTORY_TARGETS = [8, 10, 12] as const;
 export type VictoryTarget = (typeof VICTORY_TARGETS)[number];
 
-export const MAP_MODES: readonly MapMode[] = ['balanced', 'random'];
+export const MAP_MODES: readonly MapMode[] = ['balanced', 'random', 'fog', 'obsidian_isle'];
 
 /** Seconds per turn in online rooms; 0 means no limit. */
 export const TURN_LIMITS = [0, 60, 90] as const;

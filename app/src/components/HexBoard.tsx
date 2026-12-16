@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { GameBoard } from '../core/types.ts';
+import { getHexYield, getVertexPips } from '../core/hexMath.ts';
+import type { DiscoveryEvent, GameBoard } from '../core/types.ts';
 import { BIOME_PALETTE, BiomeDefs, BiomeTileFace } from './board/BiomeArt.tsx';
 import {
   City3D,
@@ -21,6 +22,8 @@ import {
 import type { BoardGeometry, HexGeo } from './board/boardGeometry.ts';
 import { ResourceFloats } from './board/ResourceFloats.tsx';
 import type { ResourceFlightItem, ResourceFloatItem } from './board/ResourceFloats.tsx';
+import { FogTileFace, RichPlaque, ScenarioDefs, SeaTileFace } from './board/ScenarioTiles.tsx';
+import { GameIcon } from './hud/GameIcons.tsx';
 
 export type BoardSelection =
   | { readonly kind: 'hex'; readonly id: string }
@@ -46,6 +49,8 @@ export interface GhostPiece {
 
 /** Resources leave the hexes once the dice have settled. */
 const PRODUCTION_DELAY_MS = 520;
+/** Lets the mist lift before the resource of a new tile takes off. */
+const DISCOVERY_DELAY_MS = 450;
 
 export interface HexBoardProps {
   readonly board: GameBoard;
@@ -60,6 +65,10 @@ export interface HexBoardProps {
   readonly roads?: Readonly<Record<string, string>>;
   readonly settlements?: Readonly<Record<string, PlacedBuilding>>;
   readonly enableNavigation?: boolean;
+  /** Latest tiles cleared of fog: their mist lifts and their resource flies to the finder. */
+  readonly discovery?: DiscoveryEvent | null;
+  /** Spot recommended by the guided match. */
+  readonly guide?: BoardSelection | null;
   /** Player whose production chips fly into the HUD hand. */
   readonly viewerPlayerId?: string | null;
   /** Pending placement shown as a ghost piece (mobile confirmation step). */
@@ -361,9 +370,16 @@ const PortsLayer = memo(function PortsLayer({ geo }: { readonly geo: BoardGeomet
 const TileView = memo(function TileView({ hex, hexSize }: { readonly hex: HexGeo; readonly hexSize: number }) {
   const top = insetCorners(hex, TILE_INSET);
   const depth = hexSize * TILE_DEPTH * 0.6;
-  const pal = BIOME_PALETTE[hex.terrain];
+  const pal = BIOME_PALETTE[hex.surface === 'fog' ? 'ore' : hex.terrain];
   const scale = (hexSize * TILE_INSET) / 50;
   const drop = (p: { x: number; y: number }) => ({ x: p.x, y: p.y + depth });
+  if (hex.surface === 'sea') {
+    return (
+      <g transform={`translate(${hex.cx} ${hex.cy}) scale(${hexSize / 50})`}>
+        <SeaTileFace />
+      </g>
+    );
+  }
   // Pointy-top corners: 2 = lower-right, 3 = bottom, 4 = lower-left.
   const wallRight = [top[1], top[2], top[3], drop(top[3]), drop(top[2]), drop(top[1])];
   const wallLeft = [top[3], top[4], top[5], drop(top[5]), drop(top[4]), drop(top[3])];
@@ -386,7 +402,12 @@ const TileView = memo(function TileView({ hex, hexSize }: { readonly hex: HexGeo
         strokeWidth="1"
       />
       <g transform={`scale(${scale})`}>
-        <BiomeTileFace terrain={hex.terrain} flip={hex.variant === 1} />
+        {hex.surface === 'fog' ? (
+          <FogTileFace />
+        ) : (
+          <BiomeTileFace terrain={hex.terrain} flip={hex.variant === 1} />
+        )}
+        {hex.isRich && <RichPlaque />}
       </g>
       {hex.token !== null && (
         <g transform={`translate(0 ${hexSize * 0.07})`}>
@@ -400,9 +421,12 @@ const TileView = memo(function TileView({ hex, hexSize }: { readonly hex: HexGeo
 const TilesLayer = memo(function TilesLayer({ geo }: { readonly geo: BoardGeometry }) {
   return (
     <g pointerEvents="none">
-      {geo.hexes.map((hex) => (
-        <TileView key={hex.id} hex={hex} hexSize={geo.hexSize} />
-      ))}
+      {/* Water first: the walls of the land around it stand over its edge */}
+      {[...geo.hexes]
+        .sort((a, b) => Number(b.surface === 'sea') - Number(a.surface === 'sea'))
+        .map((hex) => (
+          <TileView key={hex.id} hex={hex} hexSize={geo.hexSize} />
+        ))}
     </g>
   );
 });
@@ -463,6 +487,64 @@ const IdleGhosts = memo(function IdleGhosts({
     </g>
   );
 });
+
+/** Pips around every free vertex. Spots too close to another port are faded: nobody can build there. */
+const PipsLayer = memo(function PipsLayer({
+  geo,
+  board,
+  settlements,
+}: {
+  readonly geo: BoardGeometry;
+  readonly board: GameBoard;
+  readonly settlements: Readonly<Record<string, PlacedBuilding>>;
+}) {
+  const k = geo.hexSize / 64;
+  return (
+    <svg viewBox={geo.viewBox} className="board-layer board-fx-pips" aria-hidden="true">
+      {geo.vertices
+        .filter((v) => !settlements[v.id])
+        .map((v) => {
+          const { pips, hiddenHexes } = getVertexPips(board, v.id);
+          const isBlocked = board.verticesById[v.id].adjacentVertexIds.some((id) => settlements[id]);
+          const tier = isBlocked ? 'is-blocked' : pips >= 10 ? 'is-top' : pips >= 7 ? 'is-good' : '';
+          return (
+            <g key={v.id} transform={`translate(${v.x} ${v.y}) scale(${k})`} className={`pip-mark ${tier}`} data-pips={v.id}>
+              <circle r="19" />
+              <text textAnchor="middle" dominantBaseline="central" fontSize="21" fontWeight={800}>
+                {hiddenHexes === 0 ? pips : pips === 0 ? '?' : `${pips}+`}
+              </text>
+            </g>
+          );
+        })}
+    </svg>
+  );
+});
+
+/** Ring and bobbing arrow over the recommended spot. */
+function GuideMarker({ geo, guide }: { readonly geo: BoardGeometry; readonly guide: BoardSelection }) {
+  let x: number;
+  let y: number;
+  if (guide.kind === 'vertex') {
+    ({ x, y } = geo.vertexPos[guide.id]);
+  } else if (guide.kind === 'hex') {
+    ({ cx: x, cy: y } = geo.hexById[guide.id]);
+  } else {
+    const edge = geo.edges.find((e) => e.id === guide.id);
+    if (!edge) return null;
+    x = (edge.a.x + edge.b.x) / 2;
+    y = (edge.a.y + edge.b.y) / 2;
+  }
+  return (
+    <svg viewBox={geo.viewBox} className="board-layer board-fx-guide" aria-hidden="true">
+      <g transform={`translate(${x} ${y}) scale(${geo.hexSize / 64})`} data-guide-target={guide.id}>
+        <circle r={guide.kind === 'hex' ? 46 : 24} className="guide-ring" />
+        <g className="guide-arrow">
+          <path d="M0-30 17-54H7v-26H-7v26h-10Z" />
+        </g>
+      </g>
+    </svg>
+  );
+}
 
 /** Transparent hit targets with delegated events (stable across renders). */
 const HitLayer = memo(function HitLayer({
@@ -547,6 +629,8 @@ export function HexBoard({
   roads = EMPTY_ROADS,
   settlements = EMPTY_BUILDINGS,
   enableNavigation = true,
+  discovery = null,
+  guide = null,
   viewerPlayerId = null,
   ghost = null,
   ghostColor,
@@ -556,6 +640,7 @@ export function HexBoard({
   const [hovered, setHovered] = useState<BoardSelection | null>(null);
   const [transform, setTransform] = useState<ViewportTransform>({ x: 0, y: 0, scale: 1 });
   const [isDragging, setIsDragging] = useState(false);
+  const [showPips, setShowPips] = useState(false);
   const [floats, setFloats] = useState<readonly ResourceFloatItem[]>([]);
   const [flights, setFlights] = useState<readonly ResourceFlightItem[]>([]);
 
@@ -843,7 +928,7 @@ export function HexBoard({
         if (!building) continue;
         const key = `${vertexId}:${hex.terrain}`;
         const prev = gains.get(key);
-        const produced = building.isCity ? 2 : 1;
+        const produced = getHexYield(hex, building.isCity ? 'city' : 'settlement');
         const amount = (prev?.amount ?? 0) + produced;
         for (let n = 0; building.ownerId && n < produced; n++) {
           tokens.push({
@@ -873,6 +958,38 @@ export function HexBoard({
     setFloats(items);
     setFlights(tokens);
   }, [highlightPulseKey]);
+
+  const [liftedFog, setLiftedFog] = useState<DiscoveryEvent | null>(null);
+  const discoveryId = discovery?.id ?? null;
+  const lastDiscoveryRef = useRef(discoveryId);
+
+  useEffect(() => {
+    if (discoveryId === lastDiscoveryRef.current) return;
+    lastDiscoveryRef.current = discoveryId;
+    setLiftedFog(discovery);
+    if (!discovery) return;
+    const latest = latestForFloatsRef.current;
+    const color =
+      Object.values(latest.settlements).find((b) => b.ownerId === discovery.playerId)?.color ?? '#e2c27a';
+    const tokens = discovery.hexIds.flatMap((hexId, n): ResourceFlightItem[] => {
+      const hex = latest.board.hexesById[hexId];
+      if (!hex || hex.terrain === 'desert') return [];
+      return [
+        {
+          id: `fog:${discovery.id}:${n}`,
+          hexId,
+          resource: hex.terrain,
+          color,
+          ownerId: discovery.playerId,
+          toHand: discovery.playerId === latest.viewerPlayerId,
+          delayMs: DISCOVERY_DELAY_MS + n * 120,
+        },
+      ];
+    });
+    setFlights((prev) => [...prev, ...tokens]);
+    // The id identifies the event; its object changes with every snapshot
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [discoveryId]);
 
   const handleFloatDone = useCallback((id: string) => {
     setFloats((prev) => prev.filter((item) => item.id !== id));
@@ -986,6 +1103,7 @@ export function HexBoard({
               <defs>
                 <BiomeDefs />
                 <PieceDefs />
+                <ScenarioDefs />
               </defs>
 
               <IslandBaseLayer geo={geo} />
@@ -1131,6 +1249,19 @@ export function HexBoard({
               />
             </svg>
 
+            {liftedFog && (
+              <svg key={`fog-${liftedFog.id}`} viewBox={geo.viewBox} className="board-layer board-fx-fog" aria-hidden="true">
+                {liftedFog.hexIds.map((id) => {
+                  const hex = geo.hexById[id];
+                  return hex ? (
+                    <g key={id} transform={`translate(${hex.cx} ${hex.cy}) scale(${(hexSize * TILE_INSET) / 50})`}>
+                      <FogTileFace />
+                    </g>
+                  ) : null;
+                })}
+              </svg>
+            )}
+
             {/* Dice production spotlight (opacity animated on the compositor) */}
             {isProducing && (
               <svg
@@ -1241,6 +1372,9 @@ export function HexBoard({
               </svg>
             )}
 
+            {showPips && <PipsLayer geo={geo} board={board} settlements={settlements} />}
+            {guide && <GuideMarker key={guide.id} geo={geo} guide={guide} />}
+
             {/* Ghost pieces sit above the pulses so the preview is never painted over */}
             {(idleGhostKey || effectiveGhost) && (
               <svg viewBox={geo.viewBox} className="board-layer board-fx-ghost" aria-hidden="true">
@@ -1267,7 +1401,17 @@ export function HexBoard({
       />
 
       {enableNavigation && (
-        <div className="board-zoom-controls" aria-label="Controles de zoom del tablero">
+        <div className="board-zoom-controls" role="group" aria-label="Controles del tablero">
+          <button
+            type="button"
+            className={`zoom-btn ${showPips ? 'is-active' : ''}`}
+            onClick={() => setShowPips((prev) => !prev)}
+            aria-pressed={showPips}
+            aria-label="Mostrar la probabilidad de cada vértice"
+            title="Probabilidad de los vértices"
+          >
+            <GameIcon name="pips" size={18} />
+          </button>
           <button
             type="button"
             className="zoom-btn"

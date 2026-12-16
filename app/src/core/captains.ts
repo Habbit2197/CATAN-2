@@ -3,7 +3,7 @@
  * Pure TypeScript with zero UI or DOM dependencies.
  */
 
-export type CaptainId = 'cartographer' | 'merchant' | 'forger' | 'lookout';
+export type CaptainId = 'cartographer' | 'merchant' | 'forger' | 'lookout' | 'shipowner' | 'astronomer';
 
 export interface CaptainDef {
   readonly id: CaptainId;
@@ -14,11 +14,19 @@ export interface CaptainDef {
   readonly accentColor: string;
 }
 
-export const CAPTAIN_ORDER: readonly CaptainId[] = [
+/** Open to everyone from the first match; they also cover the default seats. */
+export const STARTER_CAPTAINS = [
   'cartographer',
   'merchant',
   'forger',
   'lookout',
+] as const satisfies readonly CaptainId[];
+
+/** Starters first: default seats and bots take captains from the front of the list. */
+export const CAPTAIN_ORDER: readonly CaptainId[] = [
+  ...STARTER_CAPTAINS,
+  'shipowner',
+  'astronomer',
 ];
 
 export const CAPTAINS: Readonly<Record<CaptainId, CaptainDef>> = {
@@ -57,6 +65,24 @@ export const CAPTAINS: Readonly<Record<CaptainId, CaptainDef>> = {
     description:
       'Al mover el Corsario (por 7 o carta de Vigía), eliges qué recurso específico robar al rival.',
     accentColor: '#fb7185',
+  },
+  shipowner: {
+    id: 'shipowner',
+    name: 'La Armadora',
+    title: 'Dueña de los Muelles',
+    shortBadge: 'Muelle 2:1',
+    description:
+      'Con un puerto en cualquier muelle, una vez por turno cambias cualquier recurso a 2:1.',
+    accentColor: '#2dd4bf',
+  },
+  astronomer: {
+    id: 'astronomer',
+    name: 'El Astrónomo',
+    title: 'Lector de Estrellas',
+    shortBadge: 'Carta inmediata',
+    description:
+      'Puedes jugar una Carta de Maniobra en el mismo turno en que la compras.',
+    accentColor: '#a5b4fc',
   },
 };
 

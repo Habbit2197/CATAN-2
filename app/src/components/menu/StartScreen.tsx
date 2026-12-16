@@ -8,16 +8,17 @@ import { DEFAULT_GAME_OPTIONS } from '../../core/gameOptions.ts';
 import type { GameOptions } from '../../core/gameOptions.ts';
 import type { BotLevel, PlayerConfig } from '../../core/types.ts';
 import type { useMultiplayerGame } from '../../hooks/useMultiplayerGame.ts';
+import { applyUpdate, useHasNetwork, useUpdateReady } from '../../utils/pwa.ts';
 import { playUiTap } from '../../utils/soundEffects.ts';
 import { CaptainEmblem } from '../CaptainEmblem.tsx';
 import { GameIcon } from '../hud/GameIcons.tsx';
 import type { GameIconName } from '../hud/GameIcons.tsx';
 import { GameOptionsPicker } from '../hud/GameOptionsPicker.tsx';
 import { SoundToggle } from '../hud/SoundToggle.tsx';
+import { HowToPlayModal, LazyPanel, MedalsModal } from '../lazyPanels.tsx';
 import { CaptainPicker } from './CaptainPicker.tsx';
 import { ConnectionStatus } from './ConnectionStatus.tsx';
-import { HowToPlayModal } from './HowToPlayModal.tsx';
-import { MedalsModal } from './MedalsModal.tsx';
+import { InviteButton } from './InviteButton.tsx';
 import { MenuBackdrop } from './MenuBackdrop.tsx';
 import { PlayerStatsStrip } from './PlayerStatsStrip.tsx';
 import './menu.css';
@@ -223,18 +224,21 @@ function LocalSetup({
 function OnlineSetup({
   mp,
   sound,
+  inviteCode,
   onBack,
 }: {
   readonly mp: Multiplayer;
   readonly sound: ReactNode;
+  readonly inviteCode: string | null;
   readonly onBack: () => void;
 }) {
-  const [tab, setTab] = useState<'create' | 'join'>('create');
+  const hasNetwork = useHasNetwork();
+  const [tab, setTab] = useState<'create' | 'join'>(inviteCode ? 'join' : 'create');
   const [seats, setSeats] = useState<3 | 4>(4);
   const [options, setOptions] = useState<GameOptions>(DEFAULT_GAME_OPTIONS);
-  const [name, setName] = useState(DEFAULT_PLAYER_PRESETS[0].name);
+  const [name, setName] = useState(inviteCode ? '' : DEFAULT_PLAYER_PRESETS[0].name);
   const [captainId, setCaptainId] = useState<CaptainId>(CAPTAIN_ORDER[0]);
-  const [code, setCode] = useState('');
+  const [code, setCode] = useState(inviteCode ?? '');
   const canJoin = !mp.connecting && code.trim().length === 4;
 
   // Connecting on arrival wakes the server while the player fills in the form
@@ -277,6 +281,16 @@ function OnlineSetup({
       }
     >
       <ConnectionStatus status={mp.status} onRetry={() => ignoreRejection(connect())} />
+      {!hasNetwork && (
+        <p className="setup-note">
+          No tienes conexión a internet. Mientras tanto puedes jugar contra la IA o en «Pasa y juega».
+        </p>
+      )}
+      {inviteCode && (
+        <p className="setup-note">
+          Te han invitado a la sala {inviteCode}. Elige nombre y Capitán, y únete.
+        </p>
+      )}
 
       <Choice
         label="Sala"
@@ -385,8 +399,9 @@ function OnlineLobby({
       }
     >
       <ConnectionStatus status={mp.status} />
+      {hasFreeSeat && <InviteButton code={room.code} />}
       <p className="setup-note">
-        Comparte el código {room.code}. A bordo: {room.players.length} de {room.maxPlayers}.
+        A bordo: {room.players.length} de {room.maxPlayers}.
         {!isHost && isReady && ' Listo: el anfitrión iniciará la partida.'}
       </p>
 
@@ -510,13 +525,22 @@ export function StartScreen({
   isMuted,
   onToggleMute,
   onStartLocal,
+  onStartGuided,
+  inviteCode,
+  onInviteDismissed,
 }: {
   readonly mp: Multiplayer;
   readonly isMuted: boolean;
   readonly onToggleMute: () => void;
   readonly onStartLocal: (players: readonly PlayerConfig[], options: GameOptions) => void;
+  readonly onStartGuided: () => void;
+  /** Room of the invitation link that opened the app. */
+  readonly inviteCode: string | null;
+  readonly onInviteDismissed: () => void;
 }) {
-  const [view, setView] = useState<View>('menu');
+  const hasNetwork = useHasNetwork();
+  const isUpdateReady = useUpdateReady();
+  const [view, setView] = useState<View>(inviteCode ? 'online' : 'menu');
   const [isGuideOpen, setIsGuideOpen] = useState(false);
   const [isMedalsOpen, setIsMedalsOpen] = useState(false);
 
@@ -528,6 +552,7 @@ export function StartScreen({
 
   const leaveOnline = () => {
     mp.disconnect();
+    onInviteDismissed();
     go('menu');
   };
 
@@ -539,7 +564,7 @@ export function StartScreen({
   } else if (mp.isResuming) {
     content = <ResumePanel mp={mp} sound={sound} onCancel={leaveOnline} />;
   } else if (view === 'online') {
-    content = <OnlineSetup mp={mp} sound={sound} onBack={leaveOnline} />;
+    content = <OnlineSetup mp={mp} sound={sound} inviteCode={inviteCode} onBack={leaveOnline} />;
   } else if (view !== 'menu') {
     content = (
       <LocalSetup
@@ -575,15 +600,38 @@ export function StartScreen({
               </span>
             </button>
           )}
+          {isUpdateReady && (
+            <button type="button" className="menu-entry is-resume" onClick={applyUpdate}>
+              <GameIcon name="spark" size={24} />
+              <span>
+                <strong>Nueva versión disponible</strong>
+                <small>Toca para actualizar</small>
+              </span>
+            </button>
+          )}
           {MENU_ENTRIES.map((entry) => (
             <button key={entry.view} type="button" className="menu-entry" onClick={() => go(entry.view)}>
               <GameIcon name={entry.icon} size={24} />
               <span>
                 <strong>{entry.title}</strong>
-                <small>{entry.hint}</small>
+                <small>{entry.view === 'online' && !hasNetwork ? 'Necesita conexión a internet' : entry.hint}</small>
               </span>
             </button>
           ))}
+          <button
+            type="button"
+            className="menu-entry"
+            onClick={() => {
+              playUiTap();
+              onStartGuided();
+            }}
+          >
+            <GameIcon name="lantern" size={24} />
+            <span>
+              <strong>Partida guiada</strong>
+              <small>Aprende en tres pasos sobre el tablero</small>
+            </span>
+          </button>
           <button
             type="button"
             className="menu-entry"
@@ -613,8 +661,16 @@ export function StartScreen({
     <div className="menu-shell">
       <MenuBackdrop />
       {content}
-      {isGuideOpen && <HowToPlayModal onClose={() => setIsGuideOpen(false)} />}
-      {isMedalsOpen && <MedalsModal onClose={() => setIsMedalsOpen(false)} />}
+      {isGuideOpen && (
+        <LazyPanel>
+          <HowToPlayModal onClose={() => setIsGuideOpen(false)} onStartGuided={onStartGuided} />
+        </LazyPanel>
+      )}
+      {isMedalsOpen && (
+        <LazyPanel>
+          <MedalsModal onClose={() => setIsMedalsOpen(false)} />
+        </LazyPanel>
+      )}
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import type { CaptainId } from '../../app/src/core/captains.ts';
+import type { ReactionEvent, ReactionId } from '../../app/src/core/reactions.ts';
 import type { GameOptions } from '../../app/src/core/gameOptions.ts';
 import type {
   BotLevel,
@@ -64,6 +65,13 @@ export type ClientGameAction =
     }
   | { readonly type: 'discard_resources'; readonly discard: ResourceHand }
   | { readonly type: 'end_turn' };
+
+/** Payload of 'sendReaction'; the room receives a `ReactionEvent` as 'reaction'. */
+export interface SendReactionPayload {
+  readonly reactionId: ReactionId;
+}
+
+export type { ReactionEvent };
 
 export interface RoomPlayerInfo {
   readonly id: string;

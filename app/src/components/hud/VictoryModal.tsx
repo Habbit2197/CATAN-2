@@ -62,13 +62,15 @@ export function VictoryModal({
     readonly icon: GameIconName;
   }[] = [
     { label: 'Turnos jugados', value: summary.turnsPlayed, icon: 'hourglass' },
-    { label: 'Recursos recolectados', value: summary.resourcesCollected, icon: 'hand' },
-    { label: 'Comercios cerrados', value: summary.tradesClosed, icon: 'trade' },
+    { label: 'Recursos obtenidos', value: summary.resourcesCollected, icon: 'hand' },
+    { label: 'Robos realizados', value: summary.robberSteals, icon: 'corsair' },
+    { label: 'Tratos cerrados', value: summary.tradesClosed, icon: 'trade' },
   ];
 
   const statCells = (entry: PlayerGameSummary) => [
     entry.turnsPlayed,
     entry.resourcesCollected,
+    entry.robberSteals,
     entry.tradesClosed,
   ];
 

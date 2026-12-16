@@ -1,11 +1,13 @@
-import { CAPTAIN_ORDER, CAPTAINS } from '../core/captains.ts';
+import { CAPTAINS, STARTER_CAPTAINS } from '../core/captains.ts';
 import type { CaptainId } from '../core/captains.ts';
 import type { GameState } from '../core/types.ts';
 
 /** Nautical medals: decided from the match state and kept on this device. */
 export const SWIFT_WIN_TURNS = 45;
 
-export type AchievementId = `win_${CaptainId}` | 'dominion' | 'swift' | 'no_ports' | 'beat_strategist';
+type StarterCaptainId = (typeof STARTER_CAPTAINS)[number];
+
+export type AchievementId = `win_${StarterCaptainId}` | 'dominion' | 'swift' | 'no_ports' | 'beat_strategist';
 
 export interface AchievementDef {
   readonly id: AchievementId;
@@ -15,7 +17,7 @@ export interface AchievementDef {
   readonly captainId?: CaptainId;
 }
 
-const CAPTAIN_MEDAL_NAMES: Readonly<Record<CaptainId, string>> = {
+const CAPTAIN_MEDAL_NAMES: Readonly<Record<StarterCaptainId, string>> = {
   cartographer: 'Carta completa',
   merchant: 'Balanza de oro',
   forger: 'Yunque de obsidiana',
@@ -23,7 +25,7 @@ const CAPTAIN_MEDAL_NAMES: Readonly<Record<CaptainId, string>> = {
 };
 
 export const ACHIEVEMENTS: readonly AchievementDef[] = [
-  ...CAPTAIN_ORDER.map((captainId): AchievementDef => ({
+  ...STARTER_CAPTAINS.map((captainId): AchievementDef => ({
     id: `win_${captainId}`,
     name: CAPTAIN_MEDAL_NAMES[captainId],
     description: `Gana una partida con ${CAPTAINS[captainId].name}.`,
@@ -61,7 +63,8 @@ export function evaluateAchievements(state: GameState, playerId: string): Achiev
   }
   if (state.phase !== 'GAME_OVER' || state.winnerId !== playerId) return earned;
 
-  earned.push(`win_${me.captainId}`);
+  const captainMedal = ACHIEVEMENTS.find((medal) => medal.captainId === me.captainId);
+  if (captainMedal) earned.push(captainMedal.id);
   if (state.turnSequence < SWIFT_WIN_TURNS) earned.push('swift');
   // Absent on servers that do not count it yet: unknown is not zero
   if (me.stats.portTradesMade === 0) earned.push('no_ports');
@@ -91,6 +94,29 @@ export function readUnlockedAchievements(): UnlockedAchievements {
   } catch {
     return {};
   }
+}
+
+/** Medal that opens each extra captain; the ones missing here are open from the start. */
+const CAPTAIN_UNLOCKS: Readonly<Partial<Record<CaptainId, AchievementId>>> = {
+  shipowner: 'win_merchant',
+  astronomer: 'dominion',
+};
+
+/** The medal still needed to sail with a captain, or null once it can be chosen. */
+export function getMissingMedal(
+  captainId: CaptainId,
+  unlocked: UnlockedAchievements,
+): AchievementDef | null {
+  const medalId = CAPTAIN_UNLOCKS[captainId];
+  return medalId === undefined || unlocked[medalId] !== undefined
+    ? null
+    : (ACHIEVEMENTS.find(({ id }) => id === medalId) ?? null);
+}
+
+/** Captain opened by a medal, if any. */
+export function getCaptainUnlockedBy(medalId: AchievementId): CaptainId | null {
+  const ids = Object.keys(CAPTAIN_UNLOCKS) as CaptainId[];
+  return ids.find((id) => CAPTAIN_UNLOCKS[id] === medalId) ?? null;
 }
 
 /** Stores the medals not won before and returns only those. */

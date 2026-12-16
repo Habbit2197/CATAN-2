@@ -42,7 +42,7 @@ import {
   tradeWithBank,
 } from './gameEngine.ts';
 import type { ResourceCost } from './gameEngine.ts';
-import { getProbabilityPips } from './hexMath.ts';
+import { getVisiblePips } from './hexMath.ts';
 import type { BotLevel, GameState, PlayerState, ResourceHand, ResourceType } from './types.ts';
 
 export type BotAction =
@@ -114,6 +114,9 @@ const RESOURCE_BASE_VALUE: Readonly<Record<ResourceType, number>> = {
   ore: 1.02,
 };
 
+/** What a tile under the fog is worth: average pips plus the resource for finding it. */
+const UNEXPLORED_HEX_VALUE = 4.2;
+
 /** Expected production (sum of pips) per resource for a player, ignoring the corsair hex. */
 function getProductionProfile(
   state: GameState,
@@ -134,7 +137,7 @@ function getProductionProfile(
       const hex = state.board.hexesById[hexId];
       if (!hex || hex.terrain === 'desert' || hex.id === state.board.robberHexId) continue;
       profile[hex.terrain] +=
-        getProbabilityPips(hex.numberToken) * (building.type === 'city' ? 2 : 1);
+        getVisiblePips(hex) * (building.type === 'city' ? 2 : 1);
     }
   }
   return profile;
@@ -176,11 +179,15 @@ function scoreVertex(state: GameState, vertexId: string, playerId?: string): num
     if (!hex) {
       continue;
     }
+    if (hex.isHidden) {
+      score += UNEXPLORED_HEX_VALUE;
+      continue;
+    }
     if (hex.terrain === 'desert') {
       score -= 0.8;
       continue;
     }
-    const pips = getProbabilityPips(hex.numberToken);
+    const pips = getVisiblePips(hex);
     const blocked = hex.id === state.board.robberHexId ? 0.35 : 1;
     score += pips * RESOURCE_BASE_VALUE[hex.terrain] * blocked;
     distinctTerrains.add(hex.terrain);
@@ -204,13 +211,20 @@ function scoreVertex(state: GameState, vertexId: string, playerId?: string): num
     score += 1.5;
   }
 
+  // La Armadora needs a first dock, of any kind, for her ability.
+  const wantsDock =
+    state.players.some((p) => p.id === playerId && p.captainId === 'shipowner') &&
+    !state.board.ports.some((port) =>
+      port.vertexIds.some((vId) => state.buildings[vId]?.ownerId === playerId),
+    );
+
   for (const port of state.board.ports) {
     if (!port.vertexIds.includes(vertexId)) continue;
     if (port.ratio === 2 && port.resource) {
       const localPips = vertex.adjacentHexIds.reduce((sum, hId) => {
         const hex = state.board.hexesById[hId];
-        return hex && hex.terrain === port.resource
-          ? sum + getProbabilityPips(hex.numberToken)
+        return hex?.terrain === port.resource
+          ? sum + getVisiblePips(hex)
           : sum;
       }, 0);
       const ownPips = (profile ? profile[port.resource] : 0) + localPips;
@@ -219,6 +233,7 @@ function scoreVertex(state: GameState, vertexId: string, playerId?: string): num
     } else {
       score += 1.4;
     }
+    if (wantsDock) score += 2;
   }
 
   return score;
@@ -246,7 +261,8 @@ function scoreRoadEdge(state: GameState, edgeId: string, botId: string): number 
       scoreVertex(state, vId, botId) + (canEverSettleHere ? 4 : 0),
     );
   }
-  return best;
+  const discoveries = edge.adjacentHexIds.filter((id) => state.board.hexesById[id]?.isHidden);
+  return best + discoveries.length * 1.5;
 }
 
 function findMissingResourcesForCost(
@@ -347,7 +363,7 @@ function getThreatWeight(state: GameState, playerId: string, selfId: string): nu
 function scoreRobberHex(state: GameState, hexId: string, selfId: string): number {
   const hex = state.board.hexesById[hexId];
   if (!hex) return -Infinity;
-  const pips = getProbabilityPips(hex.numberToken);
+  const pips = getVisiblePips(hex);
   let touchesSelf = false;
   let damage = 0;
   for (const vId of hex.vertexIds) {

@@ -56,3 +56,35 @@ export function getQuickTrades(state: GameState, player: PlayerState, limit = 3)
   }
   return results;
 }
+
+export interface Dock {
+  readonly id: string;
+  /** Best rate the player gets here, captain included. */
+  readonly ratio: number;
+  /** null for a dock that takes any resource. */
+  readonly resource: ResourceType | null;
+  /** Resources the player can hand over here right now; empty when short of cards. */
+  readonly gives: readonly ResourceType[];
+}
+
+/** The docks a player has a port on, best rate first, without repeating equal ones. */
+export function getDocks(state: GameState, player: PlayerState): Dock[] {
+  const ratios = getPlayerTradeRatios(state, player.id);
+  const ports = state.board.ports.filter((port) =>
+    port.vertexIds.some((id) => state.buildings[id]?.ownerId === player.id),
+  );
+  // Goods with a dock of their own are better handed over there
+  const ownDocks = new Set(ports.map((port) => port.resource));
+  const docks = new Map<string, Dock>();
+  for (const port of ports) {
+    const id = `${port.ratio}:${port.resource ?? 'any'}`;
+    const accepted = port.resource ? [port.resource] : ORDER.filter((res) => !ownDocks.has(res));
+    docks.set(id, {
+      id,
+      ratio: Math.min(port.ratio, ...accepted.map((res) => ratios[res])),
+      resource: port.resource,
+      gives: accepted.filter((res) => player.resources[res] >= ratios[res]),
+    });
+  }
+  return [...docks.values()].sort((a, b) => a.ratio - b.ratio);
+}

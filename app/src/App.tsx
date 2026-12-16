@@ -26,8 +26,12 @@ import { GameIcon } from './components/hud/GameIcons.tsx';
 import { SoundToggle } from './components/hud/SoundToggle.tsx';
 import { ScoreBoard } from './components/hud/ScoreBoard.tsx';
 import { TurnClock } from './components/hud/TurnClock.tsx';
-import { VoyageLog } from './components/hud/VoyageLog.tsx';
-import { VictoryModal } from './components/hud/VictoryModal.tsx';
+import { CardReveal } from './components/hud/CardReveal.tsx';
+import { findPlayedCard } from './components/hud/playedCard.ts';
+import type { PlayedCard } from './components/hud/playedCard.ts';
+import { ReactionBubble, ReactionPicker } from './components/hud/Reactions.tsx';
+import { TutorialCoach } from './components/hud/TutorialCoach.tsx';
+import { LazyPanel, VictoryModal, VoyageLog } from './components/lazyPanels.tsx';
 import { getQuickTrades } from './components/hud/tradeSuggestions.ts';
 import { IntroSplash } from './components/menu/IntroSplash.tsx';
 import { StartScreen } from './components/menu/StartScreen.tsx';
@@ -91,7 +95,8 @@ import {
 import type { ResourceCost } from './core/gameEngine.ts';
 import { normalizeGameOptions } from './core/gameOptions.ts';
 import type { GameOptions } from './core/gameOptions.ts';
-import { generateBoard } from './core/hexMath.ts';
+import { TERRAIN_LABELS } from './core/gameEngine.ts';
+import { generateBoard, getHexYield } from './core/hexMath.ts';
 import type {
   GameState,
   ManeuverCard,
@@ -103,8 +108,11 @@ import type {
 } from './core/types.ts';
 import { useMultiplayerGame } from './hooks/useMultiplayerGame.ts';
 import type { MultiplayerGameAction } from './hooks/useMultiplayerGame.ts';
-import { evaluateAchievements, unlockAchievements } from './utils/achievements.ts';
+import { evaluateAchievements, getCaptainUnlockedBy, unlockAchievements } from './utils/achievements.ts';
+import { clearInviteFromUrl, readInviteCode } from './utils/invite.ts';
 import { recordFinishedMatch } from './utils/playerStats.ts';
+import { createTutorialGame, getTutorialDice, getTutorialHint, NEW_TUTORIAL } from './utils/tutorial.ts';
+import type { TutorialProgress } from './utils/tutorial.ts';
 import {
   initOceanAmbience,
   isSoundMuted,
@@ -163,6 +171,8 @@ const BOT_STEP_MS = 360;
 const ONLINE_ROLL_TIMEOUT_MS = 3000;
 /** Longer beat after a visible bot move, so its indicator can be read. */
 const BOT_STEP_AFTER_ACTIVITY_MS = 900;
+/** Beat after a bot plays a card, while it is being shown. */
+const BOT_STEP_AFTER_CARD_MS = 1700;
 
 const COST_CARD_ORDER: readonly CostCardType[] = [
   'route',
@@ -189,8 +199,9 @@ function mapCardTypeToVisual(type: ManeuverCardType): ManeuverKind {
     case 'road_building':
       return 'tradewind';
     case 'year_of_plenty':
-    case 'monopoly':
       return 'chart';
+    case 'monopoly':
+      return 'monopoly';
     case 'victory_point':
       return 'expedition';
   }
@@ -348,7 +359,8 @@ function CardAndManeuverModal({
             <div className="owned-maneuver-list">
               {ownedUnplayed.map((card) => {
                 const canPlay = playableIds.has(card.id);
-                const sameTurnLocked = card.boughtOnTurn >= state.turnSequence;
+                const sameTurnLocked = 
+                  card.boughtOnTurn >= state.turnSequence && viewerPlayer.captainId !== 'astronomer';
                 return (
                   <div key={card.id} className="owned-maneuver-item">
                     <GameCard
@@ -628,10 +640,22 @@ function RobberStealModal({
 
 export function App() {
   const mp = useMultiplayerGame();
-  // No intro after a reload in the middle of an online match
-  const [isIntroDone, setIsIntroDone] = useState(mp.isResuming);
+  const [inviteCode, setInviteCode] = useState(() => readInviteCode(window.location.search));
+  const dismissInvite = useCallback(() => {
+    clearInviteFromUrl();
+    setInviteCode(null);
+  }, []);
+  const isInRoom = mp.room !== null;
+  useEffect(() => {
+    if (isInRoom) dismissInvite();
+  }, [dismissInvite, isInRoom]);
+
+  // No intro after a reload in the middle of an online match, nor with an invitation
+  const [isIntroDone, setIsIntroDone] = useState(mp.isResuming || inviteCode !== null);
   const finishIntro = useCallback(() => setIsIntroDone(true), []);
   const [localGameState, setLocalGameState] = useState<GameState | null>(null);
+  /** Set during a guided practice match, which does not count for records or medals. */
+  const [tutorial, setTutorial] = useState<TutorialProgress | null>(null);
   const [isRollingDice, setIsRollingDice] = useState(false);
   const [highlightedHexIds, setHighlightedHexIds] = useState<readonly string[]>([]);
   const [highlightPulseKey, setHighlightPulseKey] = useState(0);
@@ -651,6 +675,8 @@ export function App() {
   const toastIdRef = useRef(0);
   const [botActivity, setBotActivity] = useState<BotActivity | null>(null);
   const clearBotActivity = useCallback(() => setBotActivity(null), []);
+  const [playedCard, setPlayedCard] = useState<PlayedCard | null>(null);
+  const clearPlayedCard = useCallback(() => setPlayedCard(null), []);
 
   const rollTimerRef = useRef<number | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
@@ -659,6 +685,7 @@ export function App() {
   const victoryPlayedRef = useRef<boolean>(false);
   const lastSeenStealRef = useRef<number | null>(null);
   const lastSeenAbilityRef = useRef<number | null>(null);
+  const lastSeenDiscoveryRef = useRef<number | null>(null);
   const titleOwnersRef = useRef<{ route: string | null; army: string | null }>({
     route: null,
     army: null,
@@ -712,6 +739,7 @@ export function App() {
     lastSeenRollIdRef.current = gameState.lastRoll?.rollId ?? 0;
     lastSeenStealRef.current = gameState.lastSteal?.id ?? null;
     lastSeenAbilityRef.current = gameState.lastCaptainAbility?.id ?? null;
+    lastSeenDiscoveryRef.current = gameState.lastDiscovery?.id ?? null;
     titleOwnersRef.current = {
       route: gameState.longestRoadOwnerId,
       army: gameState.largestArmyOwnerId,
@@ -748,7 +776,7 @@ export function App() {
         const hex = gameState.board.hexesById[hexId];
         for (const vId of hex?.vertexIds ?? []) {
           const b = gameState.buildings[vId];
-          if (b?.ownerId === viewerId) gained += b.type === 'city' ? 2 : 1;
+          if (hex && b?.ownerId === viewerId) gained += getHexYield(hex, b.type);
         }
       }
       if (gained > 0) {
@@ -789,7 +817,7 @@ export function App() {
       matchRecordedRef.current = false;
       return;
     }
-    if (matchRecordedRef.current) return;
+    if (matchRecordedRef.current || tutorial) return;
     const humans = gameState.players.filter((p) => !p.isBot);
     const me = isOnline
       ? gameState.players.find((p) => p.id === onlinePlayerId)
@@ -803,11 +831,11 @@ export function App() {
       won: gameState.winnerId === me.id,
       matchId: isOnline ? `${onlineRoomCode}:${gameState.nextLogId}` : null,
     });
-  }, [gameState, isOnline, onlinePlayerId, onlineRoomCode]);
+  }, [gameState, isOnline, onlinePlayerId, onlineRoomCode, tutorial]);
 
   // Nautical medals, for the same player as the record above
   useEffect(() => {
-    if (!gameState) return;
+    if (!gameState || tutorial) return;
     const humans = gameState.players.filter((p) => !p.isBot);
     const meId = isOnline ? onlinePlayerId : humans.length === 1 ? humans[0].id : null;
     if (!meId) return;
@@ -820,9 +848,14 @@ export function App() {
       tone: 'title',
       accent: '#e2c27a',
       title: fresh.length === 1 ? 'Nueva medalla' : `${fresh.length} medallas nuevas`,
-      message: fresh.map((medal) => medal.name).join(' · '),
+      message: fresh
+        .map((medal) => {
+          const captainId = getCaptainUnlockedBy(medal.id);
+          return captainId ? `${medal.name}: ya puedes elegir a ${CAPTAINS[captainId].name}` : medal.name;
+        })
+        .join(' · '),
     });
-  }, [gameState, isOnline, onlinePlayerId, pushToast]);
+  }, [gameState, isOnline, onlinePlayerId, pushToast, tutorial]);
 
   // Corsair robbery: animate the stolen card between scoreboard chips
   const lastStealId = gameState?.lastSteal?.id ?? null;
@@ -864,6 +897,29 @@ export function App() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastAbilityId]);
+
+  // Tiles cleared of fog (bots announce theirs in the activity pill)
+  const lastDiscoveryId = gameState?.lastDiscovery?.id ?? null;
+  useEffect(() => {
+    if (lastDiscoveryId === lastSeenDiscoveryRef.current) return;
+    lastSeenDiscoveryRef.current = lastDiscoveryId;
+    const find = gameState?.lastDiscovery;
+    const finder = gameState?.players.find((p) => p.id === find?.playerId);
+    if (!find || !finder || finder.isBot) return;
+    const names = find.hexIds.map((id) => {
+      const hex = gameState?.board.hexesById[id];
+      return hex ? `${TERRAIN_LABELS[hex.terrain]}${hex.numberToken ? ` (${hex.numberToken})` : ''}` : '';
+    });
+    if (finder.id === viewerId) playCoinGain(find.hexIds.length);
+    pushToast({
+      icon: 'compass',
+      tone: 'ability',
+      accent: finder.color,
+      title: `${finder.name} disipa la niebla`,
+      message: `${names.join(' y ')} · +${find.hexIds.length} ${find.hexIds.length === 1 ? 'recurso' : 'recursos'}`,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastDiscoveryId]);
 
   // Titles (Gran Ruta Comercial / Mayor Ejército) changing hands
   const routeOwnerId = gameState?.longestRoadOwnerId ?? null;
@@ -968,8 +1024,14 @@ export function App() {
     const prev = prevStateRef.current;
     prevStateRef.current = gameState;
     const activity = prev && gameState ? describeBotActivity(prev, gameState) : null;
-    botStepDelayRef.current = activity ? BOT_STEP_AFTER_ACTIVITY_MS : BOT_STEP_MS;
+    const card = prev && gameState ? findPlayedCard(prev, gameState) : null;
+    botStepDelayRef.current = card
+      ? BOT_STEP_AFTER_CARD_MS
+      : activity
+        ? BOT_STEP_AFTER_ACTIVITY_MS
+        : BOT_STEP_MS;
     if (activity) setBotActivity(activity);
+    if (card) setPlayedCard(card);
   }, [gameState]);
 
   // Automated AI Bot turn execution in Local Vs-Bots mode (pauses while trade offer open)
@@ -992,16 +1054,16 @@ export function App() {
           return prev;
         }
         if (!getActivePlayer(prev).isBot) return prev;
-        return stepBot(prev);
+        return stepBot(prev, tutorial ? getTutorialDice(prev, tutorial) : undefined);
       });
     }, botStepDelayRef.current);
 
     return () => {
       window.clearTimeout(timer);
     };
-  }, [isOnline, localGameState]);
+  }, [isOnline, localGameState, tutorial]);
 
-  const startLocalGame = (configs: readonly PlayerConfig[], options: GameOptions) => {
+  const enterLocalGame = (state: GameState, progress: TutorialProgress | null) => {
     clearTimers();
     lastSeenRollIdRef.current = 0;
     lastSeenTradeIdRef.current = null;
@@ -1015,17 +1077,32 @@ export function App() {
     setIsCardsOpen(false);
     setIsCaptainInfoOpen(false);
     setBotActivity(null);
-    setLocalGameState(
-      createGameState(
-        generateBoard(Math.random, options.mapMode),
-        configs,
-        options.victoryTarget,
-      ),
+    setPlayedCard(null);
+    setTutorial(progress);
+    setLocalGameState(state);
+  };
+
+  const startLocalGame = (configs: readonly PlayerConfig[], options: GameOptions) =>
+    enterLocalGame(
+      createGameState(generateBoard(Math.random, options.mapMode), configs, options.victoryTarget),
+      null,
     );
+
+  const startGuidedGame = () => enterLocalGame(createTutorialGame(), NEW_TUTORIAL);
+
+  const exitLocalGame = () => {
+    clearTimers();
+    setIsRollingDice(false);
+    setTutorial(null);
+    setLocalGameState(null);
   };
 
   const handleRegenerateMap = () => {
     if (!localGameState || isOnline) {
+      return;
+    }
+    if (tutorial) {
+      startGuidedGame();
       return;
     }
     const configs: PlayerConfig[] = localGameState.players.map((p) => ({
@@ -1056,7 +1133,7 @@ export function App() {
       case 'place_setup_road':
         return placeSetupRoad(prev, action.edgeId);
       case 'roll_dice':
-        return rollDice(prev);
+        return rollDice(prev, tutorial ? getTutorialDice(prev, tutorial) : undefined);
       case 'move_robber':
         return moveRobber(
           prev,
@@ -1150,6 +1227,9 @@ export function App() {
       return;
     }
     playActionSound(action);
+    if (tutorial && action.type === 'move_robber') {
+      setTutorial({ ...tutorial, hasMovedRobber: true });
+    }
     setLocalGameState(next);
   };
 
@@ -1301,6 +1381,9 @@ export function App() {
           isMuted={isMuted}
           onToggleMute={toggleMute}
           onStartLocal={startLocalGame}
+          onStartGuided={startGuidedGame}
+          inviteCode={inviteCode}
+          onInviteDismissed={dismissInvite}
         />
         {!isIntroDone && <IntroSplash onDone={finishIntro} />}
       </>
@@ -1465,6 +1548,11 @@ export function App() {
     }
   };
 
+  const tutorialHint =
+    tutorial && !tutorial.isDismissed
+      ? getTutorialHint(gameState, tutorial, buildMode === 'road')
+      : null;
+
   const phaseLabel =
     gameState.phase === 'SETUP_ROUND_1'
       ? 'Inicio 1/2'
@@ -1614,7 +1702,7 @@ export function App() {
     hudPlayer.tideTokens >= TIDE_TRADE_COST;
 
   return (
-    <div className="game-shell">
+    <div className="game-shell" data-guide-focus={tutorialHint?.focus}>
       {/* Compact Top Bar */}
       <header className="top-bar">
         <div className="top-player-group">
@@ -1759,6 +1847,27 @@ export function App() {
       </header>
 
       <ScoreBoard state={gameState} viewerId={hudPlayer.id} routeLengths={routeLengths} />
+      {isOnline &&
+        mp.reactions.map((reaction) => {
+          const sender = gameState.players.find((p) => p.id === reaction.playerId);
+          return sender ? (
+            <ReactionBubble
+              key={reaction.key}
+              playerId={sender.id}
+              playerName={sender.name}
+              reactionId={reaction.reactionId}
+              color={sender.color}
+            />
+          ) : null;
+        })}
+
+      {tutorialHint && tutorial && (
+        <TutorialCoach
+          hint={tutorialHint}
+          onContinue={() => setTutorial({ ...tutorial, isDismissed: true })}
+          onExit={exitLocalGame}
+        />
+      )}
 
       {/* Central ~70% Board Stage */}
       <main className="board-stage" aria-label="Tablero del archipiélago">
@@ -1773,6 +1882,8 @@ export function App() {
           roads={boardRoads}
           settlements={boardSettlements}
           viewerPlayerId={hudPlayer.id}
+          discovery={gameState.lastDiscovery}
+          guide={pendingPlacement ? null : tutorialHint?.target}
           ghost={pendingPlacement}
           ghostColor={isMyTurn ? hudPlayer.color : undefined}
           onSelectElement={handleBoardSelect}
@@ -1905,7 +2016,9 @@ export function App() {
 
         {/* Parchment log */}
         {isLogOpen && (
-          <VoyageLog logs={gameState.logs} onClose={closeLog} />
+          <LazyPanel>
+            <VoyageLog logs={gameState.logs} onClose={closeLog} />
+          </LazyPanel>
         )}
       </main>
 
@@ -1957,6 +2070,7 @@ export function App() {
                 <button
                   key={action.id}
                   type="button"
+                  data-action={action.id}
                   className={`action-btn ${isSelected ? 'is-selected' : ''} ${
                     disabled ? 'is-disabled' : ''
                   }`}
@@ -2053,6 +2167,9 @@ export function App() {
           )}
 
           <div className="primary-cta-wrap">
+            {isOnline && gameState.phase !== 'GAME_OVER' && (
+              <ReactionPicker disabled={!mp.connected} onSend={mp.sendReaction} />
+            )}
             {!isMyTurn ? (
               <button
                 type="button"
@@ -2120,7 +2237,10 @@ export function App() {
               {(hudPlayer.captainId === 'cartographer' && hudPlayer.captainRoadDiscountUsed) ||
               (hudPlayer.captainId === 'forger' && hudPlayer.captainCityDiscountUsed)
                 ? 'Habilidad ya utilizada en esta partida'
-                : 'Habilidad disponible'}
+                : hudPlayer.captainId === 'shipowner' &&
+                    hudPlayer.captainUsedOnTurn === gameState.turnSequence
+                  ? 'Habilidad ya utilizada en este turno'
+                  : 'Habilidad disponible'}
             </p>
             <button
               type="button"
@@ -2248,22 +2368,26 @@ export function App() {
         />
       )}
 
+      {playedCard && <CardReveal key={playedCard.id} card={playedCard} onDone={clearPlayedCard} />}
+
       <EventToasts toasts={toasts} onDismiss={dismissToast} />
 
       {gameState.phase === 'GAME_OVER' && (
-        <VictoryModal
-          state={gameState}
-          isOnline={isOnline}
-          onPlayAgainSamePlayers={handleRegenerateMap}
-          onChangePlayers={() => {
-            clearTimers();
-            if (isOnline) {
-              mp.leaveRoom();
-            } else {
-              setLocalGameState(null);
-            }
-          }}
-        />
+        <LazyPanel>
+          <VictoryModal
+            state={gameState}
+            isOnline={isOnline}
+            onPlayAgainSamePlayers={handleRegenerateMap}
+            onChangePlayers={() => {
+              if (isOnline) {
+                clearTimers();
+                mp.leaveRoom();
+              } else {
+                exitLocalGame();
+              }
+            }}
+          />
+        </LazyPanel>
       )}
     </div>
   );

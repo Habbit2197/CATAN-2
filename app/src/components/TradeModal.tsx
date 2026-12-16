@@ -15,6 +15,7 @@ import type {
   TradeOffer,
 } from '../core/types.ts';
 import { GameIcon } from './hud/GameIcons.tsx';
+import { getDocks } from './hud/tradeSuggestions.ts';
 import { ResourceIcon } from './ResourceIcon.tsx';
 import { RESOURCE_META, RESOURCE_ORDER } from './resourceMeta.ts';
 
@@ -120,6 +121,9 @@ export function TradeModal({
   const canConfirmBank =
     player.resources[giveResource] >= activeRatio &&
     giveResource !== receiveResource;
+  const docks = getDocks(state, player);
+  const usableDocks = docks.filter((dock) => dock.gives.length > 0);
+  const dockGives = new Set(usableDocks.flatMap((dock) => dock.gives));
   const canRedeemTide = player.tideTokens >= TIDE_TRADE_COST;
 
   const handleSelectGive = (res: ResourceType) => {
@@ -178,6 +182,12 @@ export function TradeModal({
               onClick={() => setTab('bank')}
             >
               Banca / Marea
+              {usableDocks.length > 0 && (
+                <span className="dock-badge">
+                  {usableDocks.length}
+                  <span className="sr-only"> muelles aprovechables</span>
+                </span>
+              )}
             </button>
           </div>
         )}
@@ -348,6 +358,41 @@ export function TradeModal({
           </div>
         ) : (
           <div className="player-trade-panel">
+            {docks.length > 0 && (
+              <div className="trade-section">
+                <span className="trade-label">Tus muelles:</span>
+                <div className="dock-row">
+                  {docks.map((dock) => {
+                    const isUsable = dock.gives.length > 0;
+                    const isChosen = dock.gives.includes(giveResource);
+                    return (
+                      <button
+                        key={dock.id}
+                        type="button"
+                        className={`dock-chip ${isUsable ? 'is-usable' : ''}`}
+                        disabled={!isUsable}
+                        aria-pressed={isChosen}
+                        onClick={() => {
+                          if (!isChosen) handleSelectGive(dock.gives[0]);
+                        }}
+                      >
+                        {dock.resource ? (
+                          <ResourceIcon resource={dock.resource} size={18} />
+                        ) : (
+                          <GameIcon name="anchor" size={18} />
+                        )}
+                        <span>
+                          <strong>
+                            {dock.ratio}:1 {dock.resource ? RESOURCE_META[dock.resource].shortLabel : 'cualquiera'}
+                          </strong>
+                          <small>{isUsable ? 'Aprovechable ahora' : 'Te faltan cartas'}</small>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
             <div className="trade-section">
               <span className="trade-label">
                 Entregas ({activeRatio}:1 según tus puertos y Capitán):
@@ -365,7 +410,7 @@ export function TradeModal({
                       key={res}
                       type="button"
                       disabled={!enabled}
-                      className={`trade-chip ${selected ? 'is-selected' : ''}`}
+                      className={`trade-chip ${dockGives.has(res) ? 'has-dock' : ''} ${selected ? 'is-selected' : ''}`}
                       onClick={() => handleSelectGive(res)}
                     >
                       <ResourceIcon resource={res} size={16} />

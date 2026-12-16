@@ -26,7 +26,11 @@ export type GameIconName =
   | 'helm'
   | 'lantern'
   | 'sound'
-  | 'muted';
+  | 'muted'
+  | 'lock'
+  | 'pips'
+  | 'speech'
+  | 'share';
 
 const PATHS: Readonly<Record<GameIconName, string>> = {
   dice: 'M5 4h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z M7.5 8.5h.01 M12.5 13.5h.01 M10 11h.01 M17 8.5l3 1.2a1.6 1.6 0 0 1 .9 2l-2.6 6.6',
@@ -52,6 +56,10 @@ const PATHS: Readonly<Record<GameIconName, string>> = {
   helm: 'M12 18a6 6 0 1 0 0-12 6 6 0 0 0 0 12Z M12 13.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Z M12 2.5v8 M12 13.5v8 M2.5 12h8 M13.5 12h8 M5.3 5.3l5.6 5.6 M13.1 13.1l5.6 5.6 M18.7 5.3l-5.6 5.6 M10.9 13.1l-5.6 5.6',
   lantern: 'M9 6a3 3 0 0 1 6 0 M8 6h8l1.5 3v8L16 20H8l-1.5-3V9Z M6.5 9h11 M6.5 17h11 M12 11.5c1.6 1.6 1.6 3.4 0 4-1.6-.6-1.6-2.4 0-4Z',
   sound: 'M11 5 6 9H2v6h4l5 4Z M15.5 8.5a5 5 0 0 1 0 7 M19 5a10 10 0 0 1 0 14',
+  lock: 'M6 11h12v9H6Z M8.5 11V8a3.5 3.5 0 0 1 7 0v3 M12 14.500v2.500',
+  pips: 'M12 3l7.800 4.500v9L12 21l-7.800-4.500v-9Z M9 10h.01 M15 10h.01 M12 12.500h.01 M9 15h.01 M15 15h.01',
+  speech: 'M4 5h16v11H11l-4.500 4v-4H4Z M8 9h8 M8 12h5',
+  share: 'M12 15V3.500 M8 7l4-4 4 4 M6 11H4.500v9.500h15V11H18',
   muted: 'M11 5 6 9H2v6h4l5 4Z M22 9l-6 6 M16 9l6 6',
 };
 
@@ -86,6 +94,7 @@ export function GameIcon({
 export function getLogIcon(message: string): GameIconName {
   const m = message.toLowerCase();
   if (m.startsWith('tiró')) return 'dice';
+  if (m.includes('niebla')) return 'compass';
   if (m.includes('descart')) return 'discard';
   if (m.includes('robó') || m.includes('corsario') || m.includes('vigía')) return 'corsair';
   if (m.includes('reclama') || m.includes('título') || m.includes('gana la partida')) return 'trophy';

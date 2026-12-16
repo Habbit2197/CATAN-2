@@ -8,6 +8,7 @@ import type { BotLevel } from '../../app/src/core/types.ts';
 import type {
   ClientGameAction,
   RoomCallbackResult,
+  SendReactionPayload,
   SessionJoinPayload,
 } from './protocol.ts';
 import { RoomManager } from './roomManager.ts';
@@ -309,6 +310,33 @@ io.on('connection', (socket) => {
           err instanceof Error ? err.message : 'Acción rechazada por el servidor.';
         socket.emit('actionError', message);
         ack?.({ ok: false, error: message });
+      }
+    },
+  );
+
+  socket.on(
+    'sendReaction',
+    (
+      payload: SendReactionPayload,
+      ack?: (res: RoomCallbackResult<{ readonly accepted: true }>) => void,
+    ) => {
+      try {
+        const binding = roomManager.getSocketBinding(socket.id);
+        if (!binding) {
+          throw new Error('No perteneces a ninguna sala.');
+        }
+        const reaction = roomManager.sendReaction(
+          binding.roomCode,
+          binding.playerId,
+          payload.reactionId,
+        );
+        io.to(binding.roomCode).emit('reaction', reaction);
+        ack?.({ ok: true, data: { accepted: true } });
+      } catch (err) {
+        ack?.({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Error al enviar la reacción.',
+        });
       }
     },
   );

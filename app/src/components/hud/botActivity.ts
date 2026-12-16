@@ -1,4 +1,5 @@
 import { CAPTAINS } from '../../core/captains.ts';
+import { TERRAIN_LABELS } from '../../core/gameEngine.ts';
 import type { GameState } from '../../core/types.ts';
 import type { GameIconName } from './GameIcons.tsx';
 
@@ -37,6 +38,11 @@ export function describeBotActivity(prev: GameState, next: GameState): BotActivi
         text: ability.message,
         accent: CAPTAINS[ability.captainId].accentColor,
       };
+    }
+    const find = next.lastDiscovery;
+    if (find && find.playerId === player.id && find.id !== prev.lastDiscovery?.id) {
+      const names = find.hexIds.map((id) => TERRAIN_LABELS[next.board.hexesById[id].terrain]);
+      return { ...base, icon: 'compass', text: `Descubre ${names.join(' y ')}` };
     }
     if (player.stats.citiesBuilt > before.stats.citiesBuilt) {
       return { ...base, icon: 'citadel', text: 'Erige una Ciudadela' };

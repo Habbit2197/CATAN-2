@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { getNextPendingBotDiscarder, respondBotDiscard, stepBot } from '../../core/botPlayer.ts';
 import { createGameState, DEFAULT_PLAYER_PRESETS } from '../../core/gameEngine.ts';
+import { MAP_MODES } from '../../core/gameOptions.ts';
 import { generateBoard } from '../../core/hexMath.ts';
 import { getLogCategory } from './logCategory.ts';
 
@@ -12,6 +13,7 @@ describe('voyage log', () => {
     expect(getLogCategory('El Vigía robó 1 Teca a Mateo.')).toBe('corsair');
     expect(getLogCategory('Reclama la Ruta Comercial Más Larga (5 tramos, +2 PV).')).toBe('honour');
     expect(getLogCategory('Aceptó el intercambio con Elena (1 Teca ↔ 1 Especias).')).toBe('trade');
+    expect(getLogCategory('Descubrió Volcán (8) entre la niebla. Recibió Obsidiana.')).toBe('build');
     expect(getLogCategory('Terminó su turno. Turno de Mateo.')).toBeNull();
   });
 
@@ -19,7 +21,7 @@ describe('voyage log', () => {
     const unknown = new Set<string>();
     for (let match = 0; match < 12; match++) {
       let state = createGameState(
-        generateBoard(Math.random),
+        generateBoard(Math.random, MAP_MODES[match % MAP_MODES.length]),
         DEFAULT_PLAYER_PRESETS.map((p) => ({ ...p, isBot: true })),
         10,
       );

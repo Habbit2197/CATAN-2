@@ -1,4 +1,5 @@
 import type {
+  BuildingType,
   CubeCoord,
   Edge,
   GameBoard,
@@ -142,6 +143,32 @@ export function getProbabilityPips(token: number | null): number {
     return 0;
   }
   return Math.max(0, 6 - Math.abs(7 - token));
+}
+
+/** Cards that a port or citadel collects each time the number of `hex` comes up. */
+export function getHexYield(hex: HexTile, building: BuildingType): number {
+  return (building === 'city' ? 2 : 1) * (hex.isRich ? 2 : 1);
+}
+
+/** Pips of a tile as far as anyone can see: fog, reefs and water give none; rich tiles, double. */
+export function getVisiblePips(hex: HexTile | undefined): number {
+  if (!hex || hex.isHidden || hex.terrain === 'desert') return 0;
+  return getProbabilityPips(hex.numberToken) * getHexYield(hex, 'settlement');
+}
+
+export interface VertexPips {
+  readonly pips: number;
+  /** Adjacent tiles still under the fog, which may add to the sum. */
+  readonly hiddenHexes: number;
+}
+
+/** Sum of the pips around a vertex, to compare building sites. */
+export function getVertexPips(board: GameBoard, vertexId: string): VertexPips {
+  const hexes = (board.verticesById[vertexId]?.adjacentHexIds ?? []).map((id) => board.hexesById[id]);
+  return {
+    pips: hexes.reduce((sum, hex) => sum + getVisiblePips(hex), 0),
+    hiddenHexes: hexes.filter((hex) => hex?.isHidden).length,
+  };
 }
 
 export function isRedNumber(token: number | null): boolean {
@@ -362,6 +389,59 @@ function assignTokensWithBacktracking(
   return result;
 }
 
+const ORIGIN: CubeCoord = { q: 0, r: 0, s: 0 };
+
+interface TileContent {
+  readonly terrain: TerrainType;
+  readonly token: number | null;
+  readonly isSea?: boolean;
+  readonly isRich?: boolean;
+}
+
+const ISLE_RING: readonly TileContent[] = [
+  ...Array<TileContent>(4).fill({ terrain: 'desert', token: null, isSea: true }),
+  ...Array<TileContent>(2).fill({ terrain: 'desert', token: null }),
+];
+const ISLE_OUTER_TERRAINS: readonly TerrainType[] = [
+  'wood', 'wood', 'wood', 'brick', 'brick', 'brick', 'wheat', 'wheat', 'wheat', 'sheep', 'sheep',
+];
+/** The only other volcano is a poor one, so obsidian is fought over at the centre. */
+const ISLE_OUTER_ORE_TOKEN = 3;
+const ISLE_OUTER_TOKENS: readonly number[] = [4, 4, 5, 5, 6, 8, 9, 9, 10, 10, 11];
+
+/** Isla de Obsidiana: central volcano, ring of water and reefs, and a fertile outer ring. */
+function layOutObsidianIsle(coords: readonly CubeCoord[], rng: () => number): TileContent[] {
+  const ring = shuffle(ISLE_RING, rng);
+  const centreToken = rng() < 0.5 ? 6 : 8;
+  const terrains = shuffle(ISLE_OUTER_TERRAINS, rng);
+  const outerIds = coords.filter((c) => hexDistance(c, ORIGIN) === 2);
+  let outer: TileContent[];
+  let attempts = 0;
+  do {
+    attempts++;
+    outer = shuffle(
+      [
+        ...shuffle(ISLE_OUTER_TOKENS, rng).map((token, i) => ({ terrain: terrains[i], token })),
+        { terrain: 'ore' as const, token: ISLE_OUTER_ORE_TOKEN },
+      ],
+      rng,
+    );
+  } while (
+    attempts < 200 &&
+    outer.some((a, i) =>
+      outer.some(
+        (b, j) =>
+          i < j && isRedNumber(a.token) && isRedNumber(b.token) && areHexesAdjacent(outerIds[i], outerIds[j]),
+      ),
+    )
+  );
+  return coords.map((coord) => {
+    const distance = hexDistance(coord, ORIGIN);
+    if (distance === 0) return { terrain: 'ore', token: centreToken, isRich: true };
+    return (distance === 1 ? ring.pop() : outer.pop())!;
+  });
+}
+
 function assignNumberTokens(
   resourceHexes: readonly { readonly id: string; readonly coord: CubeCoord }[],
   rng: () => number,
@@ -437,7 +517,8 @@ export function generatePorts(
 /**
  * Generates a randomized radius-2 Catan board (19 hexes, 54 vertices, 72 edges, 9 ports)
  * with the robber on the desert. In 'balanced' mode (default) no red numbers (6 or 8)
- * are adjacent; 'random' mode lets the tokens fall anywhere.
+ * are adjacent; 'random' mode lets the tokens fall anywhere. 'fog' and 'obsidian_isle' are
+ * scenarios on the same grid (see MapMode).
  */
 export function generateBoard(
   rng: () => number = Math.random,
@@ -445,7 +526,18 @@ export function generateBoard(
 ): GameBoard {
   const coords = generateHexCoords(BOARD_RADIUS);
   const topology = buildBoardTopology(coords);
-  const terrains = shuffle(TERRAIN_POOL, rng);
+  const isle = mapMode === 'obsidian_isle' ? layOutObsidianIsle(coords, rng) : null;
+  const terrains = isle ? isle.map((tile) => tile.terrain) : shuffle(TERRAIN_POOL, rng);
+  const isFoggy = (coord: CubeCoord) => mapMode === 'fog' && hexDistance(coord, ORIGIN) === BOARD_RADIUS;
+
+  // The corsair starts in plain sight, and every tile under the fog rewards its finder.
+  const desertIndex = terrains.indexOf('desert');
+  if (isFoggy(coords[desertIndex])) {
+    const inner = coords.flatMap((coord, index) => (isFoggy(coord) ? [] : [index]));
+    const swap = inner[Math.floor(rng() * inner.length)];
+    terrains[desertIndex] = terrains[swap];
+    terrains[swap] = 'desert';
+  }
 
   const hexDescriptors = coords.map((coord, index) => ({
     id: hexId(coord),
@@ -454,20 +546,23 @@ export function generateBoard(
   }));
 
   const resourceHexes = hexDescriptors.filter((hex) => hex.terrain !== 'desert');
-  const tokensByHexId = assignNumberTokens(resourceHexes, rng, mapMode);
+  const tokensByHexId = isle
+    ? new Map(hexDescriptors.map((hex, index) => [hex.id, isle[index].token]))
+    : assignNumberTokens(resourceHexes, rng, mapMode);
 
-  let robberHexId = '';
-  const hexes: HexTile[] = hexDescriptors.map((hex) => {
+  const robberHexId =
+    hexDescriptors.find((hex, index) => hex.terrain === 'desert' && !isle?.[index].isSea)?.id ?? '';
+  const hexes: HexTile[] = hexDescriptors.map((hex, index) => {
     const isDesert = hex.terrain === 'desert';
-    if (isDesert) {
-      robberHexId = hex.id;
-    }
     return {
       id: hex.id,
       coord: hex.coord,
       terrain: hex.terrain,
       numberToken: isDesert ? null : (tokensByHexId.get(hex.id) ?? null),
-      hasRobber: isDesert,
+      hasRobber: hex.id === robberHexId,
+      ...(isFoggy(hex.coord) ? { isHidden: true } : {}),
+      ...(isle?.[index].isSea ? { isSea: true } : {}),
+      ...(isle?.[index].isRich ? { isRich: true } : {}),
       vertexIds: topology.hexVertexIds[hex.id],
       edgeIds: topology.hexEdgeIds[hex.id],
     };

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { io } from 'socket.io-client';
 import type { Socket } from 'socket.io-client';
 import type { CaptainId } from '../core/captains.ts';
 import { DEFAULT_GAME_OPTIONS } from '../core/gameOptions.ts';
 import type { GameOptions } from '../core/gameOptions.ts';
+import { getReactionText, REACTION_VISIBLE_MS } from '../core/reactions.ts';
+import type { ReactionEvent, ReactionId } from '../core/reactions.ts';
 import type { BotLevel, GameState, ResourceHand, ResourceType } from '../core/types.ts';
 
 export type MultiplayerGameAction =
@@ -166,6 +167,11 @@ interface PendingConnection {
   readonly timer: number;
 }
 
+/** A reaction on screen; `key` tells repeated ones apart. */
+export interface ActiveReaction extends ReactionEvent {
+  readonly key: number;
+}
+
 export function useMultiplayerGame(serverUrl?: string) {
   const resolvedUrl =
     serverUrl ??
@@ -184,6 +190,8 @@ export function useMultiplayerGame(serverUrl?: string) {
   const [playerId, setPlayerId] = useState<string | null>(null);
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [gameState, setGameState] = useState<GameState | null>(null);
+  const [reactions, setReactions] = useState<readonly ActiveReaction[]>([]);
+  const reactionKeyRef = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [savedSession, setSavedSession] = useState<StoredSession | null>(() =>
     readStoredSession(),
@@ -220,6 +228,7 @@ export function useMultiplayerGame(serverUrl?: string) {
     setPlayerId(null);
     setSessionToken(null);
     setGameState(null);
+    setReactions([]);
     setIsResuming(false);
   }, [setRoom]);
 
@@ -289,7 +298,8 @@ export function useMultiplayerGame(serverUrl?: string) {
       if (!existing) disconnect();
       setError(message);
     }, CONNECT_DEADLINE_MS);
-    pendingRef.current = { promise, resolve, reject, timer };
+    const attempt: PendingConnection = { promise, resolve, reject, timer };
+    pendingRef.current = attempt;
 
     if (existing) {
       if (!existing.active) existing.connect();
@@ -297,28 +307,46 @@ export function useMultiplayerGame(serverUrl?: string) {
     }
 
     setStatus('connecting');
-    const socket = io(resolvedUrl, {
-      transports: ['websocket', 'polling'],
-      reconnection: true,
-      reconnectionDelayMax: 5000,
-      timeout: 20_000,
-    });
-    socketRef.current = socket;
+    const open = ({ io }: typeof import('socket.io-client')) => {
+      // Cancelled while the library was being downloaded
+      if (pendingRef.current !== attempt) return;
+      const socket = io(resolvedUrl, {
+        transports: ['websocket', 'polling'],
+        reconnection: true,
+        reconnectionDelayMax: 5000,
+        timeout: 20_000,
+      });
+      socketRef.current = socket;
 
-    socket.on('connect', () => {
-      setStatus('connected');
-      claimSeat(socket);
-      const pending = pendingRef.current;
-      pendingRef.current = null;
-      if (pending) {
-        window.clearTimeout(pending.timer);
-        pending.resolve(socket);
-      }
+      socket.on('connect', () => {
+        setStatus('connected');
+        claimSeat(socket);
+        const pending = pendingRef.current;
+        pendingRef.current = null;
+        if (pending) {
+          window.clearTimeout(pending.timer);
+          pending.resolve(socket);
+        }
+      });
+      socket.on('disconnect', () => setStatus('reconnecting'));
+      socket.on('roomUpdated', (snapshot: OnlineRoomSnapshot) => setRoom(snapshot));
+      socket.on('gameState', (nextState: GameState) => setGameState(nextState));
+      socket.on('reaction', ({ playerId: senderId, reactionId }: ReactionEvent) => {
+        // A newer server could send one this version does not know
+        if (getReactionText(reactionId) === null) return;
+        reactionKeyRef.current += 1;
+        const key = reactionKeyRef.current;
+        setReactions((prev) => [...prev.filter((r) => r.playerId !== senderId), { key, playerId: senderId, reactionId }]);
+        window.setTimeout(() => setReactions((prev) => prev.filter((r) => r.key !== key)), REACTION_VISIBLE_MS);
+      });
+      socket.on('actionError', (message: string) => setError(message));
+    };
+    // Only online matches need it, so it stays out of the main bundle
+    import('socket.io-client').then(open, () => {
+      if (pendingRef.current !== attempt) return;
+      disconnect();
+      setError('No se pudo conectar. Comprueba tu conexión a internet.');
     });
-    socket.on('disconnect', () => setStatus('reconnecting'));
-    socket.on('roomUpdated', (snapshot: OnlineRoomSnapshot) => setRoom(snapshot));
-    socket.on('gameState', (nextState: GameState) => setGameState(nextState));
-    socket.on('actionError', (message: string) => setError(message));
 
     return promise;
   }, [claimSeat, disconnect, resolvedUrl, setRoom]);
@@ -488,6 +516,15 @@ export function useMultiplayerGame(serverUrl?: string) {
     [],
   );
 
+  /** The bubble appears when the server relays it, for the sender as for everyone else. */
+  const sendReaction = useCallback((reactionId: ReactionId) => {
+    const socket = socketRef.current;
+    if (!socket?.connected) return;
+    socket.emit('sendReaction', { reactionId }, (res: ServerAck<{ readonly accepted: true }>) => {
+      if (!res.ok && res.error) setError(res.error);
+    });
+  }, []);
+
   const leaveRoom = useCallback(() => {
     if (socketRef.current?.connected) {
       socketRef.current.emit('leaveRoom');
@@ -522,6 +559,8 @@ export function useMultiplayerGame(serverUrl?: string) {
     resumeSavedSession,
     startGame,
     sendAction,
+    reactions,
+    sendReaction,
     leaveRoom,
     clearError,
   };

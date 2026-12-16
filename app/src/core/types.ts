@@ -26,6 +26,15 @@ export interface HexTile {
   readonly terrain: TerrainType;
   readonly numberToken: number | null;
   readonly hasRobber: boolean;
+  /**
+   * Fog of the high seas: nobody has explored this tile yet. The engine keeps its real
+   * terrain; `filterStateForPlayer` masks it as a desert without a token.
+   */
+  readonly isHidden?: boolean;
+  /** Open water: plays exactly like a desert. */
+  readonly isSea?: boolean;
+  /** Pays double: the central volcano of 'obsidian_isle'. */
+  readonly isRich?: boolean;
   /** 6 corner vertex IDs in clockwise order starting from top (-90 deg). */
   readonly vertexIds: readonly string[];
   /** 6 boundary edge IDs in clockwise order starting from top-right edge. */
@@ -60,8 +69,12 @@ export interface Port {
   readonly resource: ResourceType | null;
 }
 
-/** 'balanced' keeps 6/8 tokens on non-adjacent hexes; 'random' places them freely. */
-export type MapMode = 'random' | 'balanced';
+/**
+ * 'balanced' keeps 6/8 tokens on non-adjacent hexes; 'random' places them freely.
+ * 'fog' is a balanced map whose outer ring starts hidden; 'obsidian_isle' has a rich
+ * central volcano behind a ring of water and reefs.
+ */
+export type MapMode = 'random' | 'balanced' | 'fog' | 'obsidian_isle';
 
 export interface GameBoard {
   readonly radius: number;
@@ -149,6 +162,8 @@ export interface PlayerState {
   readonly captainId: CaptainId;
   readonly captainRoadDiscountUsed: boolean;
   readonly captainCityDiscountUsed: boolean;
+  /** Turn sequence in which a once-per-turn captain ability was last used. */
+  readonly captainUsedOnTurn?: number;
   readonly resources: ResourceHand;
   readonly tideTokens: number;
   readonly maneuverCards: readonly ManeuverCard[];
@@ -200,6 +215,13 @@ export interface CaptainAbilityEvent {
   readonly message: string;
 }
 
+/** Public record of the latest tiles cleared of fog; each one gave its finder a resource. */
+export interface DiscoveryEvent {
+  readonly id: number;
+  readonly playerId: string;
+  readonly hexIds: readonly string[];
+}
+
 export interface TurnLogEntry {
   readonly id: number;
   readonly turn: number;
@@ -232,6 +254,7 @@ export interface GameState {
   readonly pendingDiscards?: Readonly<Record<string, number>>;
   readonly lastSteal?: StealEvent | null;
   readonly lastCaptainAbility?: CaptainAbilityEvent | null;
+  readonly lastDiscovery?: DiscoveryEvent | null;
   /** Exposed only to El Vigía during targeted robbery, masked otherwise. */
   readonly robberInspectableResources?: Readonly<Record<string, readonly ResourceType[]>>;
   readonly activeTradeOffer: TradeOffer | null;

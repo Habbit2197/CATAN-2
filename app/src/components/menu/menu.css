@@ -755,9 +755,44 @@
 
 .captain-picker-row {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(3, minmax(0, 92px));
+  justify-content: center;
+  gap: 8px 12px;
   padding: 3px 2px 4px;
+}
+
+.captain-slot {
+  position: relative;
+}
+
+.game-card-captain.game-card-sm.is-locked {
+  filter: grayscale(0.9) brightness(0.5);
+}
+
+/* Medal that opens the captain, on a wax-dark ribbon across the card */
+.captain-lock {
+  position: absolute;
+  inset: auto 4px 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 4px 3px;
+  border: 1px solid rgba(226, 194, 122, 0.55);
+  border-radius: 6px;
+  background: rgba(20, 13, 8, 0.88);
+  color: #f6dfa0;
+  font-size: 0.66rem;
+  font-weight: 700;
+  line-height: 1.15;
+  text-align: center;
+  pointer-events: none;
+}
+
+.captain-requirement {
+  display: block;
+  margin-top: 3px;
+  color: #f6dfa0;
 }
 
 .captain-picker-ability {
@@ -1121,4 +1156,30 @@
   .is-leaving .intro-chart {
     transform: none;
   }
+}
+
+/* ---------- Invitation ---------- */
+.invite-row {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 4px 14px;
+}
+
+.invite-code {
+  font-size: 1.6rem;
+  font-weight: 800;
+  letter-spacing: 0.2em;
+  line-height: 1;
+  color: #f6dfa0;
+}
+
+.invite-row small {
+  grid-column: 1 / -1;
+  font-size: 0.78rem;
+  color: #d5c6a3;
+}
+
+.invite-row small:empty {
+  display: none;
 }

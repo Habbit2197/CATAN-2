@@ -50,6 +50,28 @@ export function CaptainEmblem({
           <path d="M11 10l5 4 M8 22h6 M53 10l-5 4 M56 22h-6" />
         </>
       )}
+      {captainId === 'shipowner' && (
+        <>
+          {/* Merchant ship moored to the bollard of her own quay */}
+          <path d="M6 38h38l-5 10H13Z" />
+          <path d="M24 38V6" />
+          <path d="M28 10c10 4 13 13 12 22H28Z M20 14c-8 4-11 11-11 18h11Z" />
+          <path d="M24 6l7 2-7 3" fill="currentColor" strokeWidth="1.6" />
+          <path d="M48 57V43 M58 57V43 M45 43h16 M53 43v-6 M49 37h8" />
+          <path d="M43 40c2 4 5 4 8-1" strokeWidth="1.8" />
+          <path d="M4 56c5-4 9-4 13 0s9 4 13 0 8-4 12 0" />
+        </>
+      )}
+      {captainId === 'astronomer' && (
+        <>
+          {/* Armillary sphere around a guiding star */}
+          <circle cx="32" cy="29" r="22" />
+          <ellipse cx="32" cy="29" rx="22" ry="8" transform="rotate(-24 32 29)" />
+          <ellipse cx="32" cy="29" rx="8" ry="22" transform="rotate(-24 32 29)" strokeWidth="1.8" />
+          <path d="M32 20l2.400 6.600L41 29l-6.600 2.400L32 38l-2.400-6.600L23 29l6.600-2.400Z" fill="currentColor" strokeWidth="1" />
+          <path d="M32 7V3 M32 51v6 M20 61h24 M25 57h14" />
+        </>
+      )}
       {captainId === 'lookout' && (
         <>
           {/* All-seeing eye with a compass star for a pupil */}

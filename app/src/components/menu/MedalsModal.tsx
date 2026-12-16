@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { ACHIEVEMENTS, readUnlockedAchievements } from '../../utils/achievements.ts';
+import { getCaptainDef } from '../../core/captains.ts';
+import { ACHIEVEMENTS, getCaptainUnlockedBy, readUnlockedAchievements } from '../../utils/achievements.ts';
 import type { AchievementDef, AchievementId } from '../../utils/achievements.ts';
 import { CaptainEmblem } from '../CaptainEmblem.tsx';
 import { GameIcon } from '../hud/GameIcons.tsx';
@@ -65,12 +66,16 @@ export function MedalsModal({ onClose }: { readonly onClose: () => void }) {
           <ul className="medal-list">
             {ACHIEVEMENTS.map((medal) => {
               const wonAt = unlocked[medal.id];
+              const captainId = getCaptainUnlockedBy(medal.id);
               return (
                 <li key={medal.id} className={`medal ${wonAt !== undefined ? 'is-won' : ''}`}>
                   <Medal medal={medal} />
                   <span>
                     <strong>{medal.name}</strong>
-                    <span className="medal-goal">{medal.description}</span>
+                    <span className="medal-goal">
+                      {medal.description}
+                      {captainId && ` Abre el paso a ${getCaptainDef(captainId).name}.`}
+                    </span>
                     <small>
                       {wonAt !== undefined ? `Conseguida el ${dateFormat.format(wonAt)}` : 'Por conseguir'}
                     </small>
