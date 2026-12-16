@@ -1,9 +1,18 @@
 /**
  * Procedural Web Audio synthesizer and safe haptic feedback engine.
  * Zero external audio assets required.
+ *
+ * Signal chain: every voice -> master GainNode (0.5) -> DynamicsCompressor
+ * -> destination, so overlapping effects never clip. Sounds respect the
+ * mute flag; haptics always fire (they are tactile feedback, not audio).
  */
 
+import { Capacitor } from '@capacitor/core';
+import { Haptics, ImpactStyle, NotificationType } from '@capacitor/haptics';
+
 const MUTE_STORAGE_KEY = 'catan-audio-muted-v1';
+const MASTER_VOLUME = 0.5;
+const NOISE_BUFFER_SEC = 0.8;
 
 interface WebkitWindow {
   readonly AudioContext?: typeof AudioContext;
@@ -11,7 +20,9 @@ interface WebkitWindow {
 }
 
 let audioCtx: AudioContext | null = null;
+let masterGain: GainNode | null = null;
 let noiseBuffer: AudioBuffer | null = null;
+let nativeHaptics: boolean | null = null;
 let mutedState = readInitialMuted();
 
 function readInitialMuted(): boolean {
@@ -44,7 +55,31 @@ export function toggleSoundMuted(): boolean {
   return next;
 }
 
-export function triggerHaptic(pattern: number | readonly number[]): void {
+// ---------------------------------------------------------------------------
+// Haptics
+// ---------------------------------------------------------------------------
+
+function isNativeHaptics(): boolean {
+  if (nativeHaptics === null) {
+    try {
+      nativeHaptics = Capacitor.isNativePlatform();
+    } catch {
+      nativeHaptics = false;
+    }
+  }
+  return nativeHaptics;
+}
+
+/** Fire-and-forget a plugin call: swallows sync throws and async rejections. */
+function fireAndForget(call: () => Promise<unknown>): void {
+  try {
+    void call().catch(() => {});
+  } catch {
+    // Plugin unavailable on this platform
+  }
+}
+
+function webVibrate(pattern: number | readonly number[]): void {
   try {
     if (
       typeof navigator !== 'undefined' &&
@@ -57,29 +92,150 @@ export function triggerHaptic(pattern: number | readonly number[]): void {
   }
 }
 
+function nativeImpact(style: ImpactStyle): void {
+  fireAndForget(() => Haptics.impact({ style }));
+}
+
+function styleForDuration(ms: number): ImpactStyle {
+  if (ms <= 14) return ImpactStyle.Light;
+  if (ms <= 30) return ImpactStyle.Medium;
+  return ImpactStyle.Heavy;
+}
+
+/** Single impact natively; short vibration pulse on web. */
+function hapticImpact(style: ImpactStyle, webMs: number): void {
+  if (isNativeHaptics()) {
+    nativeImpact(style);
+  } else {
+    webVibrate(webMs);
+  }
+}
+
+/** Timed impact sequence natively; vibration pattern on web. */
+function hapticSequence(
+  steps: readonly (readonly [delayMs: number, style: ImpactStyle])[],
+  webPattern: readonly number[],
+): void {
+  if (!isNativeHaptics()) {
+    webVibrate(webPattern);
+    return;
+  }
+  steps.forEach(([delayMs, style]) => {
+    if (delayMs <= 0) {
+      nativeImpact(style);
+    } else {
+      setTimeout(() => nativeImpact(style), delayMs);
+    }
+  });
+}
+
+/** System notification haptic natively; vibration pattern on web. */
+function hapticNotify(
+  type: NotificationType,
+  webPattern: number | readonly number[],
+): void {
+  if (isNativeHaptics()) {
+    fireAndForget(() => Haptics.notification({ type }));
+  } else {
+    webVibrate(webPattern);
+  }
+}
+
+/**
+ * Generic haptic using a navigator.vibrate-style pattern
+ * ([vibrate, pause, vibrate, ...]). Natively, each vibrate segment becomes
+ * an impact whose strength scales with the segment length.
+ */
+export function triggerHaptic(pattern: number | readonly number[]): void {
+  try {
+    const segments = typeof pattern === 'number' ? [pattern] : pattern;
+    if (!isNativeHaptics()) {
+      webVibrate(pattern);
+      return;
+    }
+    const steps: [number, ImpactStyle][] = [];
+    let elapsed = 0;
+    // Cap to a handful of impacts so long patterns never feel buzzy
+    for (let i = 0; i < segments.length && steps.length < 6; i++) {
+      const ms = Math.max(0, segments[i]);
+      if (i % 2 === 0 && ms > 0) {
+        steps.push([elapsed, styleForDuration(ms)]);
+      }
+      elapsed += ms;
+    }
+    hapticSequence(steps, []);
+  } catch {
+    // Never let feedback break gameplay
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Audio graph
+// ---------------------------------------------------------------------------
+
 function getAudioContext(): AudioContext | null {
   if (mutedState || typeof window === 'undefined') {
     return null;
   }
-  if (!audioCtx) {
-    const win = window as unknown as WebkitWindow;
-    const Ctor = win.AudioContext ?? win.webkitAudioContext;
-    if (!Ctor) {
-      return null;
+  try {
+    if (!audioCtx) {
+      const win = window as unknown as WebkitWindow;
+      const Ctor = win.AudioContext ?? win.webkitAudioContext;
+      if (!Ctor) {
+        return null;
+      }
+      const ctx = new Ctor();
+
+      // Gentle bus compression keeps stacked effects from clipping
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.value = -18;
+      compressor.knee.value = 12;
+      compressor.ratio.value = 3;
+      compressor.attack.value = 0.003;
+      compressor.release.value = 0.25;
+
+      const master = ctx.createGain();
+      master.gain.value = MASTER_VOLUME;
+      master.connect(compressor);
+      compressor.connect(ctx.destination);
+
+      audioCtx = ctx;
+      masterGain = master;
     }
-    audioCtx = new Ctor();
+    if (audioCtx.state === 'suspended') {
+      void audioCtx.resume().catch(() => {});
+    }
+    return audioCtx;
+  } catch {
+    return null;
   }
-  if (audioCtx.state === 'suspended') {
-    void audioCtx.resume().catch(() => {});
-  }
-  return audioCtx;
+}
+
+/** Master bus input; every voice connects here instead of ctx.destination. */
+function out(ctx: AudioContext): AudioNode {
+  return masterGain ?? ctx.destination;
+}
+
+/** Disconnect a voice's nodes once its source has finished. */
+function releaseOnEnd(
+  source: AudioScheduledSourceNode,
+  ...nodes: AudioNode[]
+): void {
+  source.onended = () => {
+    try {
+      source.disconnect();
+      nodes.forEach((node) => node.disconnect());
+    } catch {
+      // Already disconnected
+    }
+  };
 }
 
 function getNoiseBuffer(ctx: AudioContext): AudioBuffer {
   if (noiseBuffer && noiseBuffer.sampleRate === ctx.sampleRate) {
     return noiseBuffer;
   }
-  const length = Math.floor(ctx.sampleRate * 0.6);
+  const length = Math.floor(ctx.sampleRate * NOISE_BUFFER_SEC);
   const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
   const data = buffer.getChannelData(0);
   for (let i = 0; i < length; i++) {
@@ -87,6 +243,53 @@ function getNoiseBuffer(ctx: AudioContext): AudioBuffer {
   }
   noiseBuffer = buffer;
   return buffer;
+}
+
+interface NoiseOptions {
+  readonly filter: BiquadFilterType;
+  readonly freqHz: number;
+  readonly freqEndHz?: number;
+  readonly q?: number;
+  readonly volume: number;
+  readonly attackSec?: number;
+  readonly durationSec: number;
+}
+
+/** Filtered noise burst (knocks, swishes, whooshes). */
+function scheduleNoise(
+  ctx: AudioContext,
+  startTime: number,
+  opts: NoiseOptions,
+): void {
+  const noise = ctx.createBufferSource();
+  noise.buffer = getNoiseBuffer(ctx);
+  noise.loop = true;
+
+  const filter = ctx.createBiquadFilter();
+  filter.type = opts.filter;
+  filter.frequency.setValueAtTime(opts.freqHz, startTime);
+  if (opts.freqEndHz) {
+    filter.frequency.exponentialRampToValueAtTime(
+      opts.freqEndHz,
+      startTime + opts.durationSec,
+    );
+  }
+  filter.Q.setValueAtTime(opts.q ?? 1, startTime);
+
+  const attack = opts.attackSec ?? 0.002;
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(0.0001, startTime);
+  gain.gain.linearRampToValueAtTime(opts.volume, startTime + attack);
+  gain.gain.exponentialRampToValueAtTime(0.0001, startTime + opts.durationSec);
+
+  noise.connect(filter);
+  filter.connect(gain);
+  gain.connect(out(ctx));
+  releaseOnEnd(noise, filter, gain);
+
+  // Random read offset so repeated bursts never sound identical
+  noise.start(startTime, Math.random() * NOISE_BUFFER_SEC * 0.9);
+  noise.stop(startTime + opts.durationSec + 0.02);
 }
 
 function scheduleWoodTap(
@@ -113,29 +316,54 @@ function scheduleWoodTap(
 
   osc.connect(filter);
   filter.connect(gain);
-  gain.connect(ctx.destination);
+  gain.connect(out(ctx));
+  releaseOnEnd(osc, filter, gain);
 
   osc.start(startTime);
   osc.stop(startTime + 0.07);
 
   // Subtle wooden click transient
-  const noise = ctx.createBufferSource();
-  noise.buffer = getNoiseBuffer(ctx);
-  const nFilter = ctx.createBiquadFilter();
-  nFilter.type = 'bandpass';
-  nFilter.frequency.setValueAtTime(1600, startTime);
-  nFilter.Q.setValueAtTime(1.8, startTime);
+  scheduleNoise(ctx, startTime, {
+    filter: 'bandpass',
+    freqHz: 1600 + Math.random() * 500,
+    q: 1.8,
+    volume: volume * 0.45,
+    attackSec: 0.001,
+    durationSec: 0.025,
+  });
+}
 
-  const nGain = ctx.createGain();
-  nGain.gain.setValueAtTime(volume * 0.45, startTime);
-  nGain.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.025);
+/** Low sine "body" with a pitch drop: the weight of a piece landing. */
+function scheduleThump(
+  ctx: AudioContext,
+  startTime: number,
+  freqHz: number,
+  volume: number,
+  durationSec: number,
+): void {
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
 
-  noise.connect(nFilter);
-  nFilter.connect(nGain);
-  nGain.connect(ctx.destination);
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(freqHz, startTime);
+  osc.frequency.exponentialRampToValueAtTime(freqHz * 0.6, startTime + durationSec);
 
-  noise.start(startTime);
-  noise.stop(startTime + 0.03);
+  gain.gain.setValueAtTime(0.0001, startTime);
+  gain.gain.linearRampToValueAtTime(volume, startTime + 0.005);
+  gain.gain.exponentialRampToValueAtTime(0.0001, startTime + durationSec);
+
+  osc.connect(gain);
+  gain.connect(out(ctx));
+  releaseOnEnd(osc, gain);
+
+  osc.start(startTime);
+  osc.stop(startTime + durationSec + 0.02);
+}
+
+interface ToneOptions {
+  readonly attackSec?: number;
+  readonly freqEndHz?: number;
+  readonly lowpassHz?: number;
 }
 
 function scheduleTone(
@@ -145,38 +373,198 @@ function scheduleTone(
   durationSec: number,
   volume: number,
   type: OscillatorType = 'triangle',
+  opts: ToneOptions = {},
 ): void {
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
 
   osc.type = type;
   osc.frequency.setValueAtTime(freqHz, startTime);
+  if (opts.freqEndHz) {
+    osc.frequency.exponentialRampToValueAtTime(
+      opts.freqEndHz,
+      startTime + durationSec,
+    );
+  }
 
   gain.gain.setValueAtTime(0.0001, startTime);
-  gain.gain.linearRampToValueAtTime(volume, startTime + 0.014);
+  gain.gain.linearRampToValueAtTime(volume, startTime + (opts.attackSec ?? 0.014));
   gain.gain.exponentialRampToValueAtTime(0.0001, startTime + durationSec);
 
-  osc.connect(gain);
-  gain.connect(ctx.destination);
+  let head: AudioNode = osc;
+  if (opts.lowpassHz) {
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(opts.lowpassHz, startTime);
+    filter.Q.setValueAtTime(0.7, startTime);
+    osc.connect(filter);
+    head = filter;
+    releaseOnEnd(osc, filter, gain);
+  } else {
+    releaseOnEnd(osc, gain);
+  }
+  head.connect(gain);
+  gain.connect(out(ctx));
 
   osc.start(startTime);
   osc.stop(startTime + durationSec + 0.02);
 }
 
-/** Realistic wooden tabletop dice rattle and settle. */
+/** Inharmonic sine partials: struck bell / chime. */
+function scheduleBell(
+  ctx: AudioContext,
+  startTime: number,
+  freqHz: number,
+  volume: number,
+  durationSec: number,
+): void {
+  const partials: readonly (readonly [ratio: number, amp: number])[] = [
+    [1, 1],
+    [2.0, 0.42],
+    [2.76, 0.26],
+    [5.4, 0.1],
+  ];
+  partials.forEach(([ratio, amp]) => {
+    // Higher partials die away faster, like real metal
+    scheduleTone(
+      ctx,
+      startTime,
+      freqHz * ratio,
+      durationSec / Math.sqrt(ratio),
+      volume * amp,
+      'sine',
+      { attackSec: 0.003 },
+    );
+  });
+}
+
+/** Soft brass voice: detuned saws through an opening low-pass filter. */
+function scheduleBrass(
+  ctx: AudioContext,
+  startTime: number,
+  freqHz: number,
+  durationSec: number,
+  volume: number,
+): void {
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.Q.setValueAtTime(0.8, startTime);
+  filter.frequency.setValueAtTime(freqHz * 1.2, startTime);
+  filter.frequency.linearRampToValueAtTime(freqHz * 4, startTime + 0.06);
+  filter.frequency.exponentialRampToValueAtTime(
+    freqHz * 2,
+    startTime + durationSec,
+  );
+
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(0.0001, startTime);
+  gain.gain.linearRampToValueAtTime(volume, startTime + 0.035);
+  gain.gain.exponentialRampToValueAtTime(volume * 0.6, startTime + durationSec * 0.6);
+  gain.gain.exponentialRampToValueAtTime(0.0001, startTime + durationSec);
+
+  filter.connect(gain);
+  gain.connect(out(ctx));
+
+  [-6, 6].forEach((cents, idx) => {
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(freqHz, startTime);
+    osc.detune.setValueAtTime(cents, startTime);
+    osc.connect(filter);
+    if (idx === 0) {
+      releaseOnEnd(osc, filter, gain);
+    } else {
+      releaseOnEnd(osc);
+    }
+    osc.start(startTime);
+    osc.stop(startTime + durationSec + 0.02);
+  });
+}
+
+/** Heavy stone/clay clack with low body. */
+function scheduleStoneClack(
+  ctx: AudioContext,
+  startTime: number,
+  volume: number,
+): void {
+  scheduleNoise(ctx, startTime, {
+    filter: 'bandpass',
+    freqHz: 2400 + Math.random() * 400,
+    q: 1.3,
+    volume: volume * 0.8,
+    attackSec: 0.001,
+    durationSec: 0.03,
+  });
+  // Tiny secondary bounce
+  scheduleNoise(ctx, startTime + 0.014, {
+    filter: 'bandpass',
+    freqHz: 1700,
+    q: 1.6,
+    volume: volume * 0.35,
+    attackSec: 0.001,
+    durationSec: 0.025,
+  });
+  scheduleNoise(ctx, startTime, {
+    filter: 'lowpass',
+    freqHz: 500,
+    q: 0.7,
+    volume: volume * 0.6,
+    attackSec: 0.002,
+    durationSec: 0.09,
+  });
+  scheduleThump(ctx, startTime, 95, volume * 0.9, 0.16);
+}
+
+// ---------------------------------------------------------------------------
+// Public sound effects
+// ---------------------------------------------------------------------------
+
+/** Physical dice tumbling on a wooden table, then settling. */
 export function playDiceRoll(): void {
-  triggerHaptic([16, 28, 16, 26, 28]);
+  hapticSequence(
+    [
+      [0, ImpactStyle.Light],
+      [110, ImpactStyle.Light],
+      [230, ImpactStyle.Light],
+      [420, ImpactStyle.Medium],
+    ],
+    [16, 28, 16, 26, 28],
+  );
   const ctx = getAudioContext();
   if (!ctx) return;
 
   const now = ctx.currentTime;
-  const offsets = [0, 0.055, 0.11, 0.175, 0.25, 0.34, 0.42];
-  const pitches = [290, 360, 250, 330, 275, 225, 200];
-  const volumes = [0.16, 0.14, 0.17, 0.13, 0.15, 0.12, 0.18];
 
-  offsets.forEach((offset, idx) => {
-    scheduleWoodTap(ctx, now + offset, pitches[idx], volumes[idx]);
+  // Soft rolling rumble under the clicks
+  scheduleNoise(ctx, now, {
+    filter: 'lowpass',
+    freqHz: 700,
+    freqEndHz: 300,
+    q: 0.6,
+    volume: 0.05,
+    attackSec: 0.02,
+    durationSec: 0.38,
   });
+
+  // Randomized clicks whose gaps widen and volume decays as dice slow down
+  let t = 0;
+  let idx = 0;
+  while (t < 0.4) {
+    const progress = t / 0.45;
+    scheduleWoodTap(
+      ctx,
+      now + t,
+      220 + Math.random() * 170,
+      (0.26 - progress * 0.14) * (0.8 + Math.random() * 0.3),
+    );
+    t += 0.022 + Math.random() * 0.03 + idx * 0.007;
+    idx += 1;
+  }
+
+  // Final settle: two dice coming to rest
+  scheduleWoodTap(ctx, now + 0.42, 190, 0.2);
+  scheduleWoodTap(ctx, now + 0.45, 165, 0.13);
+  scheduleThump(ctx, now + 0.42, 120, 0.08, 0.08);
 }
 
 /** Crisp parchment card deal / 3D flip swoosh. */
@@ -186,69 +574,314 @@ export function playCardFlip(): void {
   if (!ctx) return;
 
   const now = ctx.currentTime;
-  const noise = ctx.createBufferSource();
-  noise.buffer = getNoiseBuffer(ctx);
+  scheduleNoise(ctx, now, {
+    filter: 'bandpass',
+    freqHz: 1400,
+    freqEndHz: 3400,
+    q: 1.4,
+    volume: 0.2,
+    attackSec: 0.015,
+    durationSec: 0.12,
+  });
+  // Faint papery snap at the end of the flip
+  scheduleNoise(ctx, now + 0.09, {
+    filter: 'highpass',
+    freqHz: 3500,
+    q: 0.7,
+    volume: 0.06,
+    attackSec: 0.001,
+    durationSec: 0.018,
+  });
+}
 
-  const filter = ctx.createBiquadFilter();
-  filter.type = 'bandpass';
-  filter.frequency.setValueAtTime(1400, now);
-  filter.frequency.exponentialRampToValueAtTime(3400, now + 0.09);
-  filter.Q.setValueAtTime(1.4, now);
+/** Wooden piece set down on the board (road placed). */
+export function playWoodPlace(): void {
+  hapticImpact(ImpactStyle.Light, 14);
+  const ctx = getAudioContext();
+  if (!ctx) return;
 
-  const gain = ctx.createGain();
-  gain.gain.setValueAtTime(0.0001, now);
-  gain.gain.linearRampToValueAtTime(0.14, now + 0.015);
-  gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+  const now = ctx.currentTime;
+  scheduleNoise(ctx, now, {
+    filter: 'bandpass',
+    freqHz: 1800,
+    q: 2,
+    volume: 0.18,
+    attackSec: 0.001,
+    durationSec: 0.028,
+  });
+  scheduleWoodTap(ctx, now, 230, 0.26);
+  scheduleThump(ctx, now, 115, 0.16, 0.1);
+}
 
-  noise.connect(filter);
-  filter.connect(gain);
-  gain.connect(ctx.destination);
+/** Heavier stone/clay clack (settlement or city built). */
+export function playStonePlace(): void {
+  hapticImpact(ImpactStyle.Medium, 22);
+  const ctx = getAudioContext();
+  if (!ctx) return;
 
-  noise.start(now);
-  noise.stop(now + 0.13);
+  scheduleStoneClack(ctx, ctx.currentTime, 0.3);
+}
+
+/** Stone clack followed by a small bright chime (city upgrade). */
+export function playCityUpgrade(): void {
+  hapticSequence(
+    [
+      [0, ImpactStyle.Heavy],
+      [130, ImpactStyle.Light],
+    ],
+    [30, 90, 12],
+  );
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  scheduleStoneClack(ctx, now, 0.34);
+  scheduleBell(ctx, now + 0.12, 1318.51, 0.07, 0.6); // E6
+  scheduleBell(ctx, now + 0.19, 1975.53, 0.045, 0.5); // B6
+}
+
+/** Soft coin / resource clinks, staggered ~60ms (resources arriving). */
+export function playCoinGain(count: number = 1): void {
+  hapticImpact(ImpactStyle.Light, 10);
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const n = Math.max(1, Math.min(5, Math.floor(count) || 1));
+  const now = ctx.currentTime;
+  for (let i = 0; i < n; i++) {
+    const t = now + i * 0.06 + Math.random() * 0.012;
+    // Each successive clink slightly higher, with small random detune
+    const base = 1900 * (1 + i * 0.045) * (0.97 + Math.random() * 0.06);
+    const vol = 0.085 * (1 - i * 0.07);
+    scheduleTone(ctx, t, base, 0.16, vol, 'sine', { attackSec: 0.002 });
+    scheduleTone(ctx, t, base * 1.52, 0.1, vol * 0.45, 'sine', { attackSec: 0.002 });
+    scheduleTone(ctx, t, base * 2.41, 0.06, vol * 0.25, 'sine', { attackSec: 0.002 });
+    scheduleNoise(ctx, t, {
+      filter: 'highpass',
+      freqHz: 5000,
+      q: 0.7,
+      volume: vol * 0.5,
+      attackSec: 0.001,
+      durationSec: 0.012,
+    });
+  }
+}
+
+/** Soft descending whoosh (discarding or being robbed). */
+export function playResourceLoss(): void {
+  hapticImpact(ImpactStyle.Light, 16);
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  scheduleNoise(ctx, now, {
+    filter: 'bandpass',
+    freqHz: 1800,
+    freqEndHz: 350,
+    q: 0.9,
+    volume: 0.16,
+    attackSec: 0.06,
+    durationSec: 0.34,
+  });
+  scheduleTone(ctx, now + 0.02, 440, 0.3, 0.035, 'sine', {
+    attackSec: 0.04,
+    freqEndHz: 233,
+  });
+}
+
+/** Quick sneaky swish + pluck (robber steals a card). */
+export function playSteal(): void {
+  hapticSequence(
+    [
+      [0, ImpactStyle.Light],
+      [110, ImpactStyle.Medium],
+    ],
+    [10, 90, 18],
+  );
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  scheduleNoise(ctx, now, {
+    filter: 'bandpass',
+    freqHz: 900,
+    freqEndHz: 4200,
+    q: 1.6,
+    volume: 0.15,
+    attackSec: 0.03,
+    durationSec: 0.12,
+  });
+  // Muted pizzicato pluck
+  scheduleTone(ctx, now + 0.1, 587.33, 0.16, 0.1, 'triangle', {
+    attackSec: 0.003,
+    lowpassHz: 1400,
+  });
+  scheduleTone(ctx, now + 0.1, 293.66, 0.12, 0.05, 'sine', { attackSec: 0.003 });
+}
+
+/** Short 3-note brass fanfare (Longest Road / Largest Army gained). */
+export function playTitleGained(): void {
+  hapticNotify(NotificationType.Success, [18, 40, 18, 40, 30]);
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  scheduleBrass(ctx, now, 392.0, 0.14, 0.07); // G4
+  scheduleBrass(ctx, now + 0.13, 523.25, 0.14, 0.07); // C5
+  scheduleBrass(ctx, now + 0.26, 659.25, 0.5, 0.08); // E5
+  scheduleBrass(ctx, now + 0.26, 392.0, 0.5, 0.04); // G4 support
+  scheduleBell(ctx, now + 0.26, 1318.51, 0.025, 0.5);
+}
+
+/** Magical shimmer (captain ability triggered). */
+export function playCaptainAbility(): void {
+  hapticSequence(
+    [
+      [0, ImpactStyle.Light],
+      [90, ImpactStyle.Light],
+      [200, ImpactStyle.Medium],
+    ],
+    [10, 70, 10, 90, 20],
+  );
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  // Airy swell
+  scheduleNoise(ctx, now, {
+    filter: 'bandpass',
+    freqHz: 2500,
+    freqEndHz: 7000,
+    q: 2.5,
+    volume: 0.06,
+    attackSec: 0.15,
+    durationSec: 0.45,
+  });
+  // Rising pentatonic sparkle with slight detune for shimmer
+  const notes = [1046.5, 1318.51, 1567.98, 1760.0, 2093.0, 2637.02];
+  notes.forEach((freq, idx) => {
+    const t = now + idx * 0.042;
+    const vol = 0.045 * (1 - idx * 0.08);
+    scheduleTone(ctx, t, freq, 0.35, vol, 'sine', { attackSec: 0.006 });
+    scheduleTone(ctx, t + 0.008, freq * 1.004, 0.3, vol * 0.5, 'sine', {
+      attackSec: 0.006,
+    });
+  });
+}
+
+/** Very subtle UI tick for buttons. */
+export function playUiTap(): void {
+  if (isNativeHaptics()) {
+    fireAndForget(() => Haptics.selectionChanged());
+  } else {
+    webVibrate(5);
+  }
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  scheduleNoise(ctx, now, {
+    filter: 'highpass',
+    freqHz: 3000,
+    q: 0.7,
+    volume: 0.05,
+    attackSec: 0.001,
+    durationSec: 0.012,
+  });
+  scheduleTone(ctx, now, 1800, 0.03, 0.03, 'sine', { attackSec: 0.002 });
+}
+
+/** Gentle ship bell (it's your turn). */
+export function playTurnStart(): void {
+  hapticImpact(ImpactStyle.Medium, 20);
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  // Classic "ding-ding" with the second strike softer
+  scheduleBell(ctx, now, 783.99, 0.09, 1.1); // G5
+  scheduleBell(ctx, now + 0.26, 783.99, 0.06, 1.0);
+}
+
+/** Soft low "nope" (invalid action). */
+export function playError(): void {
+  hapticNotify(NotificationType.Error, [20, 50, 20]);
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  scheduleTone(ctx, now, 233.08, 0.11, 0.1, 'triangle', {
+    attackSec: 0.008,
+    lowpassHz: 900,
+  });
+  scheduleTone(ctx, now + 0.12, 196.0, 0.16, 0.1, 'triangle', {
+    attackSec: 0.008,
+    lowpassHz: 800,
+    freqEndHz: 185,
+  });
 }
 
 /** Maritime route placement: timber knock + soft wave crest. */
 export function playBuildRoad(): void {
-  triggerHaptic(22);
+  playWoodPlace();
   const ctx = getAudioContext();
   if (!ctx) return;
 
   const now = ctx.currentTime;
-  scheduleWoodTap(ctx, now, 210, 0.22);
-  scheduleTone(ctx, now + 0.04, 330, 0.14, 0.08, 'sine');
+  scheduleNoise(ctx, now + 0.05, {
+    filter: 'lowpass',
+    freqHz: 1200,
+    freqEndHz: 500,
+    q: 0.7,
+    volume: 0.04,
+    attackSec: 0.06,
+    durationSec: 0.3,
+  });
+  scheduleTone(ctx, now + 0.04, 330, 0.16, 0.05, 'sine');
 }
 
-/** Port settlement construction: double mallet knock + harbor chime. */
+/** Port settlement construction: stone clack + harbor chime. */
 export function playBuildPort(): void {
-  triggerHaptic([24, 32, 26]);
+  hapticSequence(
+    [
+      [0, ImpactStyle.Medium],
+      [80, ImpactStyle.Light],
+    ],
+    [24, 32, 26],
+  );
   const ctx = getAudioContext();
   if (!ctx) return;
 
   const now = ctx.currentTime;
-  scheduleWoodTap(ctx, now, 195, 0.22);
-  scheduleWoodTap(ctx, now + 0.08, 245, 0.2);
-  scheduleTone(ctx, now + 0.11, 523.25, 0.22, 0.09, 'triangle');
-  scheduleTone(ctx, now + 0.18, 659.25, 0.28, 0.09, 'triangle');
+  scheduleStoneClack(ctx, now, 0.28);
+  scheduleWoodTap(ctx, now + 0.08, 245, 0.16);
+  scheduleBell(ctx, now + 0.12, 1046.5, 0.05, 0.5); // C6
+  scheduleBell(ctx, now + 0.2, 1318.51, 0.045, 0.55); // E6
 }
 
 /** Citadel upgrade: deep stone thud + brass harmonic chord. */
 export function playBuildCitadel(): void {
-  triggerHaptic([32, 36, 44]);
+  hapticSequence(
+    [
+      [0, ImpactStyle.Heavy],
+      [120, ImpactStyle.Medium],
+    ],
+    [32, 36, 44],
+  );
   const ctx = getAudioContext();
   if (!ctx) return;
 
   const now = ctx.currentTime;
-  scheduleWoodTap(ctx, now, 130, 0.28);
-  scheduleTone(ctx, now + 0.05, 392.0, 0.34, 0.1, 'triangle');
-  scheduleTone(ctx, now + 0.11, 493.88, 0.34, 0.09, 'triangle');
-  scheduleTone(ctx, now + 0.17, 587.33, 0.38, 0.1, 'triangle');
-  scheduleTone(ctx, now + 0.23, 783.99, 0.45, 0.11, 'sine');
+  scheduleStoneClack(ctx, now, 0.36);
+  scheduleBrass(ctx, now + 0.08, 392.0, 0.45, 0.045); // G4
+  scheduleBrass(ctx, now + 0.12, 493.88, 0.42, 0.04); // B4
+  scheduleBrass(ctx, now + 0.16, 587.33, 0.42, 0.04); // D5
+  scheduleBell(ctx, now + 0.22, 1567.98, 0.04, 0.6); // G6
 }
 
 /** Corsair activation: dramatic low naval horn + tense minor sting. */
 export function playCorsairAlert(): void {
-  triggerHaptic([30, 25, 45]);
+  hapticNotify(NotificationType.Warning, [30, 25, 45]);
   const ctx = getAudioContext();
   if (!ctx) return;
 
@@ -265,40 +898,54 @@ export function playCorsairAlert(): void {
   filter.frequency.setValueAtTime(480, now);
 
   gain.gain.setValueAtTime(0.0001, now);
-  gain.gain.linearRampToValueAtTime(0.14, now + 0.05);
+  gain.gain.linearRampToValueAtTime(0.2, now + 0.05);
   gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.44);
 
   osc.connect(filter);
   filter.connect(gain);
-  gain.connect(ctx.destination);
+  gain.connect(out(ctx));
+  releaseOnEnd(osc, filter, gain);
 
   osc.start(now);
   osc.stop(now + 0.46);
 
-  scheduleTone(ctx, now + 0.08, 311.13, 0.28, 0.07, 'triangle'); // Eb4
+  scheduleTone(ctx, now + 0.08, 311.13, 0.28, 0.09, 'triangle'); // Eb4
 }
 
 /** Trade confirmation (bank, ports, or tide tokens): crisp coin chime. */
 export function playTradeConfirm(): void {
-  triggerHaptic([16, 22, 18]);
+  hapticNotify(NotificationType.Success, [16, 22, 18]);
   const ctx = getAudioContext();
   if (!ctx) return;
 
   const now = ctx.currentTime;
-  scheduleTone(ctx, now, 659.25, 0.16, 0.09, 'sine');
-  scheduleTone(ctx, now + 0.07, 880.0, 0.22, 0.09, 'sine');
-  scheduleTone(ctx, now + 0.14, 1174.66, 0.26, 0.08, 'triangle');
+  scheduleTone(ctx, now, 659.25, 0.16, 0.11, 'sine');
+  scheduleTone(ctx, now + 0.07, 880.0, 0.22, 0.11, 'sine');
+  scheduleBell(ctx, now + 0.14, 1174.66, 0.06, 0.4);
 }
 
-/** Victory fanfare chord sequence. */
+/** Victory fanfare: brass call resolving into a sustained major chord. */
 export function playVictoryFanfare(): void {
-  triggerHaptic([40, 45, 40, 45, 90]);
+  hapticSequence(
+    [
+      [0, ImpactStyle.Medium],
+      [130, ImpactStyle.Medium],
+      [260, ImpactStyle.Medium],
+      [400, ImpactStyle.Heavy],
+    ],
+    [40, 45, 40, 45, 90],
+  );
   const ctx = getAudioContext();
   if (!ctx) return;
 
   const now = ctx.currentTime;
-  const notes = [523.25, 659.25, 783.99, 1046.5];
-  notes.forEach((freq, idx) => {
-    scheduleTone(ctx, now + idx * 0.11, freq, 0.45, 0.11, 'triangle');
-  });
+  scheduleBrass(ctx, now, 392.0, 0.12, 0.07); // G4
+  scheduleBrass(ctx, now + 0.13, 523.25, 0.12, 0.07); // C5
+  scheduleBrass(ctx, now + 0.26, 659.25, 0.12, 0.07); // E5
+  // Held C major chord
+  scheduleBrass(ctx, now + 0.4, 783.99, 0.9, 0.07); // G5
+  scheduleBrass(ctx, now + 0.4, 659.25, 0.9, 0.045); // E5
+  scheduleBrass(ctx, now + 0.4, 523.25, 0.9, 0.045); // C5
+  scheduleBrass(ctx, now + 0.4, 261.63, 0.9, 0.04); // C4
+  scheduleBell(ctx, now + 0.4, 2093.0, 0.035, 0.9); // C7 sparkle
 }

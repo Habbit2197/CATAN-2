@@ -759,6 +759,22 @@ export function GameCard(props: GameCardProps) {
         aria-label={`${meta.label} (${meta.terrainLabel}): ${count}`}
       >
         <CardFrameSvg uid={uid}>
+          {/* Engraved frame tinted per resource, with corner ornaments */}
+          <g aria-hidden="true">
+            <rect x="6.5" y="6.5" width="137" height="197" rx="8" fill="none" stroke={meta.accentDark} strokeWidth="1.5" opacity="0.8" />
+            <rect x="10" y="10" width="130" height="190" rx="6" fill="none" stroke={meta.accentDark} strokeWidth="0.6" strokeDasharray="1.4 2.2" opacity="0.55" />
+            {[
+              [6.5, 6.5],
+              [143.5, 6.5],
+              [6.5, 203.5],
+              [143.5, 203.5],
+            ].map(([cx, cy]) => (
+              <g key={`${cx}-${cy}`} transform={`translate(${cx} ${cy}) rotate(45)`}>
+                <rect x="-4" y="-4" width="8" height="8" fill="#f6ebcf" stroke={meta.accentDark} strokeWidth="1.2" />
+                <rect x="-1.6" y="-1.6" width="3.2" height="3.2" fill={meta.accentDark} />
+              </g>
+            ))}
+          </g>
           <text
             x="75"
             y="25"

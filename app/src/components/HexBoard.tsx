@@ -1,13 +1,26 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { GameBoard } from '../core/types.ts';
+import { BIOME_PALETTE, BiomeDefs, BiomeTileFace } from './board/BiomeArt.tsx';
 import {
-  cubeToPixel,
-  getHexCorners,
-  getProbabilityPips,
-  isRedNumber,
-  latticeToPixel,
-} from '../core/hexMath.ts';
-import type { GameBoard, HexTile, Port, TerrainType } from '../core/types.ts';
-import { RESOURCE_META } from './resourceMeta.ts';
+  City3D,
+  Corsair3D,
+  NumberToken,
+  PieceDefs,
+  PortDock,
+  Road3D,
+  Settlement3D,
+} from './board/BoardPieces.tsx';
+import {
+  buildBoardGeometry,
+  getBoardSignature,
+  pointsToString,
+  SHADOW_VECTOR,
+  TILE_DEPTH,
+  TILE_INSET,
+} from './board/boardGeometry.ts';
+import type { BoardGeometry, HexGeo } from './board/boardGeometry.ts';
+import { ResourceFloats } from './board/ResourceFloats.tsx';
+import type { ResourceFloatItem } from './board/ResourceFloats.tsx';
 
 export type BoardSelection =
   | { readonly kind: 'hex'; readonly id: string }
@@ -19,6 +32,16 @@ export type BuildMode = 'road' | 'settlement' | 'city' | null;
 export interface PlacedBuilding {
   readonly color: string;
   readonly isCity: boolean;
+  /** Owner id, used to send production chips into the viewer's own hand. */
+  readonly ownerId?: string;
+}
+
+/** Semi-transparent preview of a piece awaiting confirmation. */
+export interface GhostPiece {
+  readonly kind: 'vertex' | 'edge';
+  readonly id: string;
+  readonly piece: Exclude<BuildMode, null>;
+  readonly color: string;
 }
 
 export interface HexBoardProps {
@@ -34,15 +57,14 @@ export interface HexBoardProps {
   readonly roads?: Readonly<Record<string, string>>;
   readonly settlements?: Readonly<Record<string, PlacedBuilding>>;
   readonly enableNavigation?: boolean;
+  /** Player whose production chips fly into the HUD hand. */
+  readonly viewerPlayerId?: string | null;
+  /** Pending placement shown as a ghost piece (mobile confirmation step). */
+  readonly ghost?: GhostPiece | null;
+  /** Colour for hover previews in build mode (desktop). */
+  readonly ghostColor?: string;
   readonly onSelectElement?: (selection: BoardSelection | null) => void;
   readonly onHoverElement?: (selection: BoardSelection | null) => void;
-}
-
-interface TerrainVisual {
-  readonly label: string;
-  readonly gradientStart: string;
-  readonly gradientEnd: string;
-  readonly accent: string;
 }
 
 interface ViewportTransform {
@@ -74,45 +96,11 @@ type GestureState =
 const MIN_SCALE = 0.75;
 const MAX_SCALE = 2.8;
 const DRAG_THRESHOLD_PX = 6;
-
-const TERRAIN_VISUALS: Readonly<Record<TerrainType, TerrainVisual>> = {
-  wood: {
-    label: 'Selva',
-    gradientStart: '#0b7053',
-    gradientEnd: '#032b1f',
-    accent: '#34d399',
-  },
-  sheep: {
-    label: 'Pradera',
-    gradientStart: '#74b816',
-    gradientEnd: '#385712',
-    accent: '#d9f99d',
-  },
-  wheat: {
-    label: 'Plantación',
-    gradientStart: '#eab308',
-    gradientEnd: '#8c4b0b',
-    accent: '#fef08a',
-  },
-  brick: {
-    label: 'Cantera',
-    gradientStart: '#d45222',
-    gradientEnd: '#6e250e',
-    accent: '#fed7aa',
-  },
-  ore: {
-    label: 'Volcán',
-    gradientStart: '#5728a3',
-    gradientEnd: '#192136',
-    accent: '#c4b5fd',
-  },
-  desert: {
-    label: 'Arrecife',
-    gradientStart: '#188ba3',
-    gradientEnd: '#124f63',
-    accent: '#67e8f9',
-  },
-};
+const EMPTY_IDS: readonly string[] = [];
+/** Joins id lists into memo keys; ids themselves may contain '|' (edge ids do). */
+const KEY_SEPARATOR = '\n';
+const EMPTY_ROADS: Readonly<Record<string, string>> = {};
+const EMPTY_BUILDINGS: Readonly<Record<string, PlacedBuilding>> = {};
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -130,525 +118,386 @@ function clampPan(
   };
 }
 
-function TerrainIcon({
-  terrain,
-  cx,
-  cy,
-  scale,
-}: {
-  readonly terrain: TerrainType;
-  readonly cx: number;
-  readonly cy: number;
-  readonly scale: number;
-}) {
-  const color = TERRAIN_VISUALS[terrain].accent;
-
-  return (
-    <g
-      transform={`translate(${cx}, ${cy}) scale(${scale})`}
-      pointerEvents="none"
-      opacity={terrain === 'desert' ? 0.72 : 0.95}
-    >
-      {/* Selva (Teca) */}
-      {terrain === 'wood' && (
-        <g>
-          <path
-            d="M 0 -10 C 6 -7, 9 -1, 5 5 C 2 7, -2 7, -5 5 C -9 -1, -6 -7, 0 -10 Z"
-            fill={color}
-          />
-          <path d="M -6 1 C -9 -2, -11 2, -8 6 L -2 5 Z" fill="#10b981" opacity={0.85} />
-          <path d="M 6 1 C 9 -2, 11 2, 8 6 L 2 5 Z" fill="#10b981" opacity={0.85} />
-          <rect x="-1.4" y="4" width="2.8" height="7" rx="1" fill="#064e3b" />
-        </g>
-      )}
-
-      {/* Pradera (Cáñamo) */}
-      {terrain === 'sheep' && (
-        <g fill={color}>
-          <line x1="0" y1="10" x2="0" y2="-4" stroke="#365314" strokeWidth="1.8" strokeLinecap="round" />
-          <ellipse cx="0" cy="-6" rx="2.1" ry="5" />
-          <ellipse cx="-5" cy="-2.5" rx="1.9" ry="4.5" transform="rotate(-48 -5 -2.5)" />
-          <ellipse cx="5" cy="-2.5" rx="1.9" ry="4.5" transform="rotate(48 5 -2.5)" />
-          <ellipse cx="-6.2" cy="3" rx="1.6" ry="3.8" transform="rotate(-76 -6.2 3)" />
-          <ellipse cx="6.2" cy="3" rx="1.6" ry="3.8" transform="rotate(76 6.2 3)" />
-        </g>
-      )}
-
-      {/* Plantación (Especias) */}
-      {terrain === 'wheat' && (
-        <g>
-          <circle cx="0" cy="0" r="2.8" fill="#fffbeb" />
-          {[0, 60, 120, 180, 240, 300].map((deg) => (
-            <ellipse
-              key={deg}
-              cx="0"
-              cy="-6.5"
-              rx="2.1"
-              ry="4"
-              fill={color}
-              stroke="#92400e"
-              strokeWidth="0.7"
-              transform={`rotate(${deg})`}
-            />
-          ))}
-        </g>
-      )}
-
-      {/* Cantera (Piedra Volcánica) */}
-      {terrain === 'brick' && (
-        <g>
-          <polygon
-            points="-10,6 -7,-5 1,-9 9,-4 10,6 2,9 -6,9"
-            fill={color}
-            stroke="#431407"
-            strokeWidth="1"
-          />
-          <polygon points="-7,-5 1,-9 2,-1 -5,1" fill="#ffedd5" opacity={0.45} />
-          <path d="M -3 5 L 1 0 L 6 3" fill="none" stroke="#fb7185" strokeWidth="1.4" strokeLinecap="round" />
-        </g>
-      )}
-
-      {/* Volcán (Obsidiana) */}
-      {terrain === 'ore' && (
-        <g>
-          <polygon points="-13,9 -4,-9 0,-6 4,-9 13,9" fill="#334155" stroke="#cbd5e1" strokeWidth="0.8" />
-          <polygon points="-4,-9 0,-6 4,-9 1.5,-10 -1.5,-10" fill="#fb7185" />
-          <polygon points="-2,9 -5,0 0,-4 5,0 2,9" fill="#7c3aed" stroke="#ede9fe" strokeWidth="0.9" />
-          <polygon points="0,-4 3,1 -1,2" fill="#e9d5ff" opacity={0.75} />
-        </g>
-      )}
-
-      {/* Arrecife */}
-      {terrain === 'desert' && (
-        <g fill="none" stroke={color} strokeWidth="1.8" strokeLinecap="round">
-          <path d="M-13,3 Q-6,-2 1,3 T13,3" />
-          <path d="M-9,8 Q-2,4 5,8 T11,8" opacity="0.75" />
-          <circle cx="-4" cy="-2" r="2.2" fill="#fde68a" stroke="none" opacity="0.85" />
-          <circle cx="5" cy="-1" r="1.7" fill="#fda4af" stroke="none" opacity="0.85" />
-        </g>
-      )}
-    </g>
-  );
+function insetCorners(hex: HexGeo, factor: number): { x: number; y: number }[] {
+  return hex.corners.map((c) => ({
+    x: (c.x - hex.cx) * factor,
+    y: (c.y - hex.cy) * factor,
+  }));
 }
 
-/** 3D Isometric Corsair Ship Miniature. */
-function CorsairMiniature({
-  cx,
-  cy,
-  hexSize,
-}: {
-  readonly cx: number;
-  readonly cy: number;
-  readonly hexSize: number;
-}) {
-  const scale = hexSize / 60;
-  return (
-    <g
-      transform={`translate(${cx}, ${cy}) scale(${scale})`}
-      pointerEvents="none"
-      filter="url(#catan-piece-shadow)"
-    >
-      {/* Reef ripple ring */}
-      <ellipse
-        cx="0"
-        cy="10"
-        rx="20"
-        ry="9"
-        fill="rgba(2, 6, 23, 0.34)"
-        stroke="rgba(253, 164, 175, 0.52)"
-        strokeWidth="1.2"
-        strokeDasharray="3 2.5"
-      />
-      {/* Cast ground/water shadow */}
-      <ellipse cx="3" cy="12" rx="14" ry="5" fill="rgba(0, 0, 0, 0.45)" />
+/* -------------------------------------------------------------------------- */
+/* Static layers (memoized: never re-render on pan, zoom, hover or game state) */
+/* -------------------------------------------------------------------------- */
 
-      {/* 3D Isometric Hull: shaded starboard side + lit port/deck */}
-      <polygon
-        points="-15,4 -3,11 13,6 16,0 2,4 -11,-1"
-        fill="#18181b"
-        stroke="#fbbf24"
-        strokeWidth="1"
-        strokeLinejoin="round"
-      />
-      <polygon
-        points="-15,4 -3,11 -3,6 -12,1"
-        fill="#3f3f46"
-      />
-      <polygon
-        points="-3,11 13,6 16,0 -3,6"
-        fill="#09090b"
-      />
-      {/* Wooden deck */}
-      <polygon
-        points="-12,1 -1,-4 14,-1 1,5"
-        fill="#92400e"
-        stroke="#f59e0b"
-        strokeWidth="0.7"
-      />
-
-      {/* Mast & Crow's Nest */}
-      <line x1="0" y1="2" x2="0" y2="-20" stroke="#e4e4e7" strokeWidth="1.8" strokeLinecap="round" />
-      <rect x="-3" y="-14" width="6" height="2" rx="0.8" fill="#b45309" />
-
-      {/* Billowing 3D Crimson & Gold Sails */}
-      <path
-        d="M 1 -18 Q 13 -12 10 -1 L 0 1 Z"
-        fill="#be123c"
-        stroke="#fecdd3"
-        strokeWidth="0.9"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M -1 -14 Q -10 -9 -8 -1 L -1 0 Z"
-        fill="#881337"
-        stroke="#fda4af"
-        strokeWidth="0.8"
-        strokeLinejoin="round"
-      />
-      {/* Gold skull/crest pennant */}
-      <polygon points="0,-20 7,-18 0,-16" fill="#fbbf24" />
-    </g>
-  );
-}
-
-/** Physical Die-Cut Number Disc with double rim, bevel, and probability pips. */
-function NumberToken({
-  token,
-  cx,
-  cy,
-  hexSize,
-  isProducing,
-}: {
-  readonly token: number;
-  readonly cx: number;
-  readonly cy: number;
-  readonly hexSize: number;
-  readonly isProducing: boolean;
-}) {
-  const red = isRedNumber(token);
-  const pips = getProbabilityPips(token);
-  const radius = hexSize * 0.295;
-  const pipRadius = Math.max(1.3, hexSize * 0.023);
-  const pipSpacing = Math.max(3.6, hexSize * 0.064);
-  const pipStartX = -((pips - 1) * pipSpacing) / 2;
-  const inkColor = red ? '#b91c1c' : '#1e293b';
+/** Table-top frame, ocean, nautical chart lines and compass rose. */
+const SeaBaseLayer = memo(function SeaBaseLayer({ geo }: { readonly geo: BoardGeometry }) {
+  const r = geo.oceanRadius;
+  const frame = geo.hexSize * 0.3;
+  const rhumbs = Array.from({ length: 16 }, (_, i) => (i * Math.PI) / 8);
+  const ticks = Array.from({ length: 72 }, (_, i) => (i * Math.PI) / 36);
+  const rivets = Array.from({ length: 24 }, (_, i) => (i * Math.PI) / 12);
+  const rose = { x: -r * 0.66, y: r * 0.66, size: geo.hexSize * 0.5 };
 
   return (
-    <g
-      transform={`translate(${cx}, ${cy})`}
-      pointerEvents="none"
-      filter="url(#catan-piece-shadow)"
-    >
-      {isProducing && (
-        <circle
-          cx="0"
-          cy="0"
-          r={radius + 5.5}
-          fill="rgba(253, 224, 71, 0.42)"
-          stroke="#fde047"
-          strokeWidth="2.2"
+    <svg viewBox={geo.viewBox} className="board-layer board-layer-sea" aria-hidden="true">
+      <defs>
+        <radialGradient id="ob-ocean" cx="50%" cy="46%" r="55%">
+          <stop offset="0%" stopColor="#2f7b86" />
+          <stop offset="45%" stopColor="#205c70" />
+          <stop offset="80%" stopColor="#163f56" />
+          <stop offset="100%" stopColor="#0d2a3d" />
+        </radialGradient>
+        <linearGradient id="ob-brass" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="#e2c27a" />
+          <stop offset="30%" stopColor="#a8823e" />
+          <stop offset="55%" stopColor="#d7b465" />
+          <stop offset="80%" stopColor="#7d5f2a" />
+          <stop offset="100%" stopColor="#b8924a" />
+        </linearGradient>
+        <radialGradient id="ob-table-shadow" cx="50%" cy="50%" r="50%">
+          <stop offset="78%" stopColor="#000" stopOpacity="0.55" />
+          <stop offset="100%" stopColor="#000" stopOpacity="0" />
+        </radialGradient>
+        <pattern id="ob-sea-ripples" width="26" height="18" patternUnits="userSpaceOnUse">
+          <path d="M2 6 q3 -2.4 6 0 M14 14 q3 -2.4 6 0" fill="none" stroke="#cfe9ea" strokeWidth="0.7" opacity="0.16" strokeLinecap="round" />
+        </pattern>
+      </defs>
+
+      {/* Contact shadow on the table */}
+      <circle cx={geo.hexSize * 0.12} cy={geo.hexSize * 0.22} r={r + frame * 1.9} fill="url(#ob-table-shadow)" />
+
+      {/* Aged brass frame */}
+      <circle r={r + frame} fill="url(#ob-brass)" />
+      <circle r={r + frame - 1.5} fill="none" stroke="#f6e2a8" strokeOpacity="0.45" strokeWidth="1" />
+      <circle r={r + 2.5} fill="none" stroke="#3b2a10" strokeWidth="3" />
+      {rivets.map((a) => (
+        <g key={a} transform={`translate(${Math.cos(a) * (r + frame * 0.55)} ${Math.sin(a) * (r + frame * 0.55)})`}>
+          <circle r="2.3" fill="#6b4f20" />
+          <circle cx="-0.6" cy="-0.6" r="1.3" fill="#f3dd9c" opacity="0.85" />
+        </g>
+      ))}
+
+      {/* Ocean */}
+      <circle r={r} fill="url(#ob-ocean)" />
+      <circle r={r} fill="url(#ob-sea-ripples)" />
+
+      {/* Chart graduation ring */}
+      <circle r={r - 7} fill="none" stroke="#e9d9ad" strokeOpacity="0.35" strokeWidth="0.8" />
+      {ticks.map((a, i) => (
+        <line
+          key={a}
+          x1={Math.cos(a) * (r - 7)}
+          y1={Math.sin(a) * (r - 7)}
+          x2={Math.cos(a) * (r - (i % 6 === 0 ? 15 : 11))}
+          y2={Math.sin(a) * (r - (i % 6 === 0 ? 15 : 11))}
+          stroke="#e9d9ad"
+          strokeOpacity="0.4"
+          strokeWidth={i % 6 === 0 ? 1.1 : 0.6}
         />
-      )}
-      {/* Cardboard thickness rim */}
-      <circle cx="0" cy="1.6" r={radius} fill="#8a6c40" />
-      {/* Ivory/parchment top face */}
-      <circle
-        cx="0"
-        cy="0"
-        r={radius}
-        fill="url(#catan-token-grad)"
-        stroke={isProducing ? '#facc15' : red ? '#e11d48' : '#b89b6a'}
-        strokeWidth={isProducing ? '2.2' : '1.6'}
-      />
-      {/* Double embossed inner ring */}
-      <circle
-        cx="0"
-        cy="0"
-        r={radius - 2.6}
-        fill="none"
-        stroke={red ? 'rgba(185, 28, 28, 0.34)' : 'rgba(120, 88, 42, 0.3)'}
-        strokeWidth="0.95"
-      />
-      {/* Top specular arc */}
-      <path
-        d={`M ${-radius * 0.65} ${-radius * 0.45} A ${radius * 0.85} ${radius * 0.85} 0 0 1 ${radius * 0.65} ${-radius * 0.45}`}
-        fill="none"
-        stroke="rgba(255, 255, 255, 0.72)"
-        strokeWidth="1.2"
-        strokeLinecap="round"
-      />
-      <text
-        x="0"
-        y={-radius * 0.07}
-        textAnchor="middle"
-        dominantBaseline="central"
-        fill={inkColor}
-        fontSize={hexSize * 0.275}
-        fontWeight={800}
-        fontFamily="ui-serif, Georgia, system-ui, sans-serif"
-      >
-        {token}
-      </text>
-      <g transform={`translate(0, ${radius * 0.48})`}>
-        {Array.from({ length: pips }, (_, idx) => (
-          <circle
-            key={idx}
-            cx={pipStartX + idx * pipSpacing}
-            cy="0"
-            r={pipRadius}
-            fill={inkColor}
-          />
+      ))}
+
+      {/* Rhumb lines of a portolan chart */}
+      {rhumbs.map((a, i) => (
+        <line
+          key={a}
+          x1={rose.x}
+          y1={rose.y}
+          x2={rose.x + Math.cos(a) * r * 2.2}
+          y2={rose.y + Math.sin(a) * r * 2.2}
+          stroke={i % 2 === 0 ? '#e9d9ad' : '#9ec9c7'}
+          strokeOpacity={i % 2 === 0 ? 0.16 : 0.1}
+          strokeWidth="0.7"
+          clipPath="url(#ob-ocean-clip)"
+        />
+      ))}
+      <clipPath id="ob-ocean-clip">
+        <circle r={r - 7} />
+      </clipPath>
+
+      {/* Compass rose */}
+      <g transform={`translate(${rose.x} ${rose.y})`} opacity="0.85">
+        <circle r={rose.size * 0.62} fill="#0d2a3d" opacity="0.35" />
+        <circle r={rose.size * 0.62} fill="none" stroke="#e9d9ad" strokeOpacity="0.6" strokeWidth="0.8" />
+        {[0, 90, 180, 270].map((deg) => (
+          <g key={deg} transform={`rotate(${deg})`}>
+            <polygon points={`0,${-rose.size} ${rose.size * 0.13},${-rose.size * 0.16} 0,0`} fill="#efe1b8" />
+            <polygon points={`0,${-rose.size} ${-rose.size * 0.13},${-rose.size * 0.16} 0,0`} fill="#9c8455" />
+          </g>
         ))}
+        {[45, 135, 225, 315].map((deg) => (
+          <g key={deg} transform={`rotate(${deg})`}>
+            <polygon points={`0,${-rose.size * 0.62} ${rose.size * 0.09},${-rose.size * 0.12} 0,0`} fill="#c9b27c" />
+            <polygon points={`0,${-rose.size * 0.62} ${-rose.size * 0.09},${-rose.size * 0.12} 0,0`} fill="#6e5b36" />
+          </g>
+        ))}
+        <circle r={rose.size * 0.08} fill="#a3122a" />
+        <text
+          y={-rose.size * 1.18}
+          textAnchor="middle"
+          dominantBaseline="central"
+          fill="#efe1b8"
+          fontSize={rose.size * 0.34}
+          fontWeight={700}
+          fontFamily="'Cormorant Garamond', Georgia, serif"
+        >
+          N
+        </text>
       </g>
-    </g>
+    </svg>
   );
-}
+});
 
-/** 3D Isometric Player Miniatures: Puerto (Settlement) and Ciudadela (City). */
-function IsometricBuildingMiniature({
-  color,
-  isCity,
-}: {
-  readonly color: string;
-  readonly isCity: boolean;
-}) {
-  if (isCity) {
-    /* Ciudadela 3D isométrica */
-    return (
-      <g pointerEvents="none" filter="url(#catan-piece-shadow)">
-        <ellipse cx="2" cy="8" rx="13" ry="5" fill="rgba(0, 0, 0, 0.42)" />
-        {/* Shaded right fortress wing */}
-        <polygon points="0,8 12,4 12,-5 0,-1" fill={color} stroke="#0f172a" strokeWidth="0.9" />
-        <polygon points="0,8 12,4 12,-5 0,-1" fill="rgba(0,0,0,0.34)" />
-        {/* Lit front-left main keep */}
-        <polygon points="-11,4 0,8 0,-4 -11,-8" fill={color} stroke="#fffbeb" strokeWidth="1" />
-        <polygon points="-11,4 0,8 0,-4 -11,-8" fill="rgba(255,255,255,0.12)" />
-        {/* Keep roof */}
-        <polygon points="-11,-8 -4,-13 6,-9 0,-4" fill={color} stroke="#fffbeb" strokeWidth="0.9" />
-        <polygon points="-11,-8 -4,-13 6,-9 0,-4" fill="rgba(255,255,255,0.3)" />
-        {/* Tall watchtower */}
-        <polygon points="2,-2 9,-5 9,-15 2,-12" fill={color} stroke="#0f172a" strokeWidth="0.8" />
-        <polygon points="2,-2 9,-5 9,-15 2,-12" fill="rgba(0,0,0,0.22)" />
-        <polygon points="-3,-4 2,-2 2,-12 -3,-14" fill={color} stroke="#fffbeb" strokeWidth="0.9" />
-        {/* Spire roof */}
-        <polygon points="-3,-14 3,-19 9,-15 2,-12" fill="#fbbf24" stroke="#fffbeb" strokeWidth="0.8" />
-        {/* Arched gate */}
-        <path d="M -6 6 L -6 1 A 2 2 0 0 1 -2 1 L -2 7 Z" fill="#0f172a" opacity="0.72" />
-      </g>
-    );
-  }
-
-  /* Puerto 3D isométrico */
-  return (
-    <g pointerEvents="none" filter="url(#catan-piece-shadow)">
-      <ellipse cx="2" cy="7" rx="10" ry="4" fill="rgba(0, 0, 0, 0.4)" />
-      {/* Shaded right gable wall */}
-      <polygon points="0,7 9,3 9,-4 0,0" fill={color} stroke="#0f172a" strokeWidth="0.9" />
-      <polygon points="0,7 9,3 9,-4 0,0" fill="rgba(0,0,0,0.34)" />
-      {/* Lit front-left wall */}
-      <polygon points="-9,3 0,7 0,0 -9,-4" fill={color} stroke="#fffbeb" strokeWidth="0.95" />
-      <polygon points="-9,3 0,7 0,0 -9,-4" fill="rgba(255,255,255,0.12)" />
-      {/* Lit pitched roof */}
-      <polygon points="-9,-4 -3,-10 5,-6 0,0" fill={color} stroke="#fffbeb" strokeWidth="0.95" />
-      <polygon points="-9,-4 -3,-10 5,-6 0,0" fill="rgba(255,255,255,0.32)" />
-      {/* Shaded roof slope */}
-      <polygon points="0,0 5,-6 9,-4 0,0" fill={color} />
-      <polygon points="-3,-10 5,-6 9,-4 0,0" fill="rgba(0,0,0,0.15)" />
-      {/* Harbor beacon glint */}
-      <circle cx="-3" cy="-10.5" r="1.6" fill="#fef08a" />
-    </g>
-  );
-}
-
-function HexTileView({
-  hex,
-  hexSize,
-  isHighlighted,
-  isProducing,
-  isRobberTarget,
-  highlightPulseKey,
-  onEnter,
-  onLeave,
-  onSelect,
-}: {
-  readonly hex: HexTile;
-  readonly hexSize: number;
-  readonly isHighlighted: boolean;
-  readonly isProducing: boolean;
-  readonly isRobberTarget: boolean;
-  readonly highlightPulseKey: number;
-  readonly onEnter: () => void;
-  readonly onLeave: () => void;
-  readonly onSelect: () => void;
-}) {
-  const center = cubeToPixel(hex.coord, hexSize);
-  const corners = getHexCorners(hex.coord, hexSize);
-  const points = corners.map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' ');
-  const iconY = hex.terrain === 'desert' ? center.y + hexSize * 0.42 : center.y - hexSize * 0.44;
-
-  // Die-cut top-lit bevel path (top-left edges of pointy-top hex: corner 4 -> 5 -> 0 -> 1)
-  const topBevelPoints = [corners[4], corners[5], corners[0], corners[1]]
-    .map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`)
-    .join(' ');
-  // Bottom-right shaded bevel path (corner 1 -> 2 -> 3 -> 4)
-  const bottomBevelPoints = [corners[1], corners[2], corners[3], corners[4]]
-    .map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`)
-    .join(' ');
+/** Small wavelets drifting on the open sea (animated on the compositor). */
+const WaveletLayer = memo(function WaveletLayer({ geo }: { readonly geo: BoardGeometry }) {
+  const wavelets = useMemo(() => {
+    const items: { x: number; y: number; s: number }[] = [];
+    const inner = geo.islandRadius + geo.hexSize * 0.55;
+    const outer = geo.oceanRadius - geo.hexSize * 0.3;
+    for (let i = 0; i < 34; i++) {
+      const angle = i * 2.39996;
+      const t = ((i * 0.618) % 1) * 0.85 + 0.08;
+      const radius = inner + (outer - inner) * t;
+      items.push({ x: Math.cos(angle) * radius, y: Math.sin(angle) * radius, s: 0.7 + ((i * 37) % 10) / 20 });
+    }
+    return items;
+  }, [geo]);
 
   return (
-    <g
-      onPointerEnter={onEnter}
-      onPointerLeave={onLeave}
-      onClick={(event) => {
-        event.stopPropagation();
-        onSelect();
-      }}
-      style={{ cursor: isRobberTarget ? 'crosshair' : 'pointer' }}
+    <svg viewBox={geo.viewBox} className="board-layer board-layer-wavelets" aria-hidden="true">
+      {wavelets.map((w, i) => (
+        <path
+          key={i}
+          transform={`translate(${w.x} ${w.y}) scale(${w.s})`}
+          d="M-7 0 q3.5 -3.4 7 0 t7 0"
+          fill="none"
+          stroke="#e3f3f1"
+          strokeOpacity="0.42"
+          strokeWidth="1.2"
+          strokeLinecap="round"
+        />
+      ))}
+    </svg>
+  );
+});
+
+/** A ring of surf following the coastline, expanding and fading out. */
+const SwellLayer = memo(function SwellLayer({
+  geo,
+  phase,
+}: {
+  readonly geo: BoardGeometry;
+  readonly phase: 0 | 1;
+}) {
+  return (
+    <svg
+      viewBox={geo.viewBox}
+      className={`board-layer board-layer-swell swell-phase-${phase}`}
+      aria-hidden="true"
     >
-      {/* Dark die-cut seam between physical cardboard hexes */}
-      <polygon
-        points={points}
-        fill="#1a120b"
-        stroke="#120c07"
-        strokeWidth={3.4}
-        strokeLinejoin="round"
-      />
-
-      {/* Die-cut parchment cardboard outer margin (#EAD7B7) */}
-      <polygon
-        points={points}
-        fill="#EAD7B7"
-        stroke={
-          isProducing
-            ? '#fde047'
-            : isRobberTarget && isHighlighted
-              ? '#fb7185'
-              : isRobberTarget
-                ? 'rgba(251, 113, 133, 0.8)'
-                : isHighlighted
-                  ? '#fde68a'
-                  : '#c8b08a'
-        }
-        strokeWidth={isProducing ? 2.8 : isRobberTarget ? 2.2 : 1.1}
-        strokeLinejoin="round"
-      />
-
-      {/* Die-cut top illuminated edge & bottom shaded edge */}
-      <polyline
-        points={topBevelPoints}
+      <path
+        d={geo.coastPath}
         fill="none"
-        stroke="rgba(255, 252, 240, 0.65)"
-        strokeWidth={1.6}
+        stroke="#e7f6f3"
+        strokeOpacity="0.55"
+        strokeWidth={geo.hexSize * 0.045}
         strokeLinejoin="round"
-        pointerEvents="none"
+        transform="scale(1.07)"
       />
-      <polyline
-        points={bottomBevelPoints}
-        fill="none"
-        stroke="rgba(72, 48, 18, 0.42)"
-        strokeWidth={1.6}
-        strokeLinejoin="round"
-        pointerEvents="none"
-      />
+    </svg>
+  );
+});
 
-      {/* Inner printed terrain artwork with recessed cardboard margin */}
-      <g transform={`translate(${center.x}, ${center.y}) scale(0.905) translate(${-center.x}, ${-center.y})`}>
-        <polygon
-          points={points}
-          fill={`url(#catan-terrain-${hex.terrain})`}
-          stroke="rgba(54, 34, 14, 0.48)"
-          strokeWidth={1.2}
-          strokeLinejoin="round"
-        />
-        {/* Subtle tactile cardboard linen/grain overlay */}
-        <polygon
-          points={points}
-          fill="url(#catan-cardboard-pattern)"
-          opacity={0.38}
-          pointerEvents="none"
-        />
-        <polygon
-          points={points}
-          fill={isHighlighted ? 'rgba(255, 255, 255, 0.11)' : 'none'}
-          stroke="rgba(255, 255, 255, 0.18)"
-          strokeWidth={0.9}
-          pointerEvents="none"
-        />
+/** Island slab: shallow shoal, beach, cliff thickness and dark soil between tiles. */
+const IslandBaseLayer = memo(function IslandBaseLayer({ geo }: { readonly geo: BoardGeometry }) {
+  const size = geo.hexSize;
+  const cliff = size * TILE_DEPTH * 1.4;
+  return (
+    <g pointerEvents="none">
+      <path d={geo.coastPath} fill="#3f8f8c" stroke="#3f8f8c" strokeWidth={size * 0.62} strokeLinejoin="round" opacity="0.5" />
+      <path d={geo.coastPath} fill="#5aa9a0" stroke="#5aa9a0" strokeWidth={size * 0.4} strokeLinejoin="round" opacity="0.55" />
+      <path
+        d={geo.coastPath}
+        fill="none"
+        stroke="#f4f1e4"
+        strokeOpacity="0.5"
+        strokeWidth="1.4"
+        strokeLinejoin="round"
+        strokeDasharray="7 5"
+        transform="scale(1.035)"
+      />
+      {/* Cliff thickness under the island */}
+      <path
+        d={geo.coastPath}
+        fill="#4a3623"
+        stroke="#4a3623"
+        strokeWidth={size * 0.2}
+        strokeLinejoin="round"
+        transform={`translate(${size * SHADOW_VECTOR.x} ${cliff})`}
+      />
+      {/* Beach */}
+      <path d={geo.coastPath} fill="#d8c08b" stroke="#d8c08b" strokeWidth={size * 0.2} strokeLinejoin="round" />
+      <path d={geo.coastPath} fill="none" stroke="#f3e5bd" strokeWidth={size * 0.05} strokeLinejoin="round" transform="scale(1.012)" />
+      {/* Dark soil visible in the seams between raised tiles (ambient occlusion) */}
+      <path d={geo.coastPath} fill="#2a1d12" />
+    </g>
+  );
+});
+
+const PortsLayer = memo(function PortsLayer({ geo }: { readonly geo: BoardGeometry }) {
+  return (
+    <g pointerEvents="none">
+      {geo.ports.map((port) => (
+        <PortDock key={port.id} port={port} hexSize={geo.hexSize} />
+      ))}
+    </g>
+  );
+});
+
+const TileView = memo(function TileView({ hex, hexSize }: { readonly hex: HexGeo; readonly hexSize: number }) {
+  const top = insetCorners(hex, TILE_INSET);
+  const depth = hexSize * TILE_DEPTH * 0.6;
+  const pal = BIOME_PALETTE[hex.terrain];
+  const scale = (hexSize * TILE_INSET) / 50;
+  const drop = (p: { x: number; y: number }) => ({ x: p.x, y: p.y + depth });
+  // Pointy-top corners: 2 = lower-right, 3 = bottom, 4 = lower-left.
+  const wallRight = [top[1], top[2], top[3], drop(top[3]), drop(top[2]), drop(top[1])];
+  const wallLeft = [top[3], top[4], top[5], drop(top[5]), drop(top[4]), drop(top[3])];
+
+  return (
+    <g transform={`translate(${hex.cx} ${hex.cy})`}>
+      <polygon
+        points={pointsToString(top)}
+        fill="#0b0703"
+        opacity="0.45"
+        transform={`translate(${hexSize * SHADOW_VECTOR.x} ${depth + hexSize * SHADOW_VECTOR.y * 0.6})`}
+      />
+      <polygon points={pointsToString(wallRight)} fill={pal.wallShade} />
+      <polygon points={pointsToString(wallLeft)} fill={pal.wallLit} />
+      <polyline
+        points={pointsToString([drop(top[1]), drop(top[2]), drop(top[3]), drop(top[4]), drop(top[5])])}
+        fill="none"
+        stroke="#0b0703"
+        strokeOpacity="0.6"
+        strokeWidth="1"
+      />
+      <g transform={`scale(${scale})`}>
+        <BiomeTileFace terrain={hex.terrain} flip={hex.variant === 1} />
       </g>
-
-      {isProducing && (
-        <polygon
-          key={`pulse-${hex.id}-${highlightPulseKey}`}
-          points={points}
-          className="hex-produce-glow"
-          fill="rgba(253, 224, 71, 0.32)"
-          stroke="#fef08a"
-          strokeWidth={4}
-          strokeLinejoin="round"
-          pointerEvents="none"
-        />
-      )}
-
-      {isRobberTarget && (
-        <polygon
-          points={points}
-          fill={isHighlighted ? 'rgba(244, 63, 94, 0.24)' : 'rgba(244, 63, 94, 0.08)'}
-          stroke="rgba(253, 164, 175, 0.7)"
-          strokeWidth={1.6}
-          strokeDasharray="6 4"
-          pointerEvents="none"
-        />
-      )}
-
-      <TerrainIcon
-        terrain={hex.terrain}
-        cx={center.x}
-        cy={iconY}
-        scale={hexSize / 64}
-      />
-
-      {hex.numberToken !== null && (
-        <NumberToken
-          token={hex.numberToken}
-          cx={center.x}
-          cy={center.y + hexSize * 0.06}
-          hexSize={hexSize}
-          isProducing={isProducing}
-        />
-      )}
-
-      {hex.hasRobber && (
-        <CorsairMiniature
-          cx={center.x}
-          cy={center.y - hexSize * 0.03}
-          hexSize={hexSize}
-        />
+      {hex.token !== null && (
+        <g transform={`translate(0 ${hexSize * 0.07})`}>
+          <NumberToken token={hex.token} hexSize={hexSize} />
+        </g>
       )}
     </g>
   );
-}
+});
+
+const TilesLayer = memo(function TilesLayer({ geo }: { readonly geo: BoardGeometry }) {
+  return (
+    <g pointerEvents="none">
+      {geo.hexes.map((hex) => (
+        <TileView key={hex.id} hex={hex} hexSize={geo.hexSize} />
+      ))}
+    </g>
+  );
+});
+
+/** Transparent hit targets with delegated events (stable across renders). */
+const HitLayer = memo(function HitLayer({
+  geo,
+  legalVertexKey,
+  legalEdgeKey,
+  legalHexKey,
+  onOver,
+  onOut,
+  onPick,
+}: {
+  readonly geo: BoardGeometry;
+  readonly legalVertexKey: string;
+  readonly legalEdgeKey: string;
+  readonly legalHexKey: string;
+  readonly onOver: (event: React.PointerEvent<SVGGElement>) => void;
+  readonly onOut: (event: React.PointerEvent<SVGGElement>) => void;
+  readonly onPick: (event: React.MouseEvent<SVGGElement>) => void;
+}) {
+  const legalVertices = useMemo(() => new Set(legalVertexKey.split(KEY_SEPARATOR)), [legalVertexKey]);
+  const legalEdges = useMemo(() => new Set(legalEdgeKey.split(KEY_SEPARATOR)), [legalEdgeKey]);
+  const legalHexes = useMemo(() => new Set(legalHexKey.split(KEY_SEPARATOR)), [legalHexKey]);
+  const k = geo.hexSize / 64;
+  return (
+    <g className="board-hit-layer" onPointerOver={onOver} onPointerOut={onOut} onClick={onPick}>
+      {geo.hexes.map((hex) => (
+        <polygon
+          key={hex.id}
+          points={hex.points}
+          fill="transparent"
+          data-hit-kind="hex"
+          data-hit-id={hex.id}
+          data-legal={legalHexes.has(hex.id) ? 'true' : undefined}
+        />
+      ))}
+      {geo.edges.map((edge) => (
+        <line
+          key={edge.id}
+          x1={edge.a.x}
+          y1={edge.a.y}
+          x2={edge.b.x}
+          y2={edge.b.y}
+          stroke="transparent"
+          strokeWidth={16 * k}
+          strokeLinecap="round"
+          data-hit-kind="edge"
+          data-hit-id={edge.id}
+          data-legal={legalEdges.has(edge.id) ? 'true' : undefined}
+        />
+      ))}
+      {geo.vertices.map((vertex) => (
+        <circle
+          key={vertex.id}
+          cx={vertex.x}
+          cy={vertex.y}
+          r={14 * k}
+          fill="transparent"
+          data-hit-kind="vertex"
+          data-hit-id={vertex.id}
+          data-vertex-hit={vertex.id}
+          data-legal={legalVertices.has(vertex.id) ? 'true' : undefined}
+        />
+      ))}
+    </g>
+  );
+});
+
+/* -------------------------------------------------------------------------- */
+/* Board                                                                      */
+/* -------------------------------------------------------------------------- */
 
 export function HexBoard({
   board,
   hexSize = 64,
   activeElement = null,
-  highlightedHexIds = [],
+  highlightedHexIds = EMPTY_IDS,
   highlightPulseKey = 0,
   buildMode = null,
   legalVertexIds,
   legalEdgeIds,
   legalHexIds,
-  roads = {},
-  settlements = {},
+  roads = EMPTY_ROADS,
+  settlements = EMPTY_BUILDINGS,
   enableNavigation = true,
+  viewerPlayerId = null,
+  ghost = null,
+  ghostColor,
   onSelectElement,
   onHoverElement,
 }: HexBoardProps) {
   const [hovered, setHovered] = useState<BoardSelection | null>(null);
   const [transform, setTransform] = useState<ViewportTransform>({ x: 0, y: 0, scale: 1 });
   const [isDragging, setIsDragging] = useState(false);
+  const [floats, setFloats] = useState<readonly ResourceFloatItem[]>([]);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const mainSvgRef = useRef<SVGSVGElement | null>(null);
   const transformRef = useRef<ViewportTransform>(transform);
 
   useEffect(() => {
@@ -658,6 +507,15 @@ export function HexBoard({
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const gestureRef = useRef<GestureState>({ mode: 'idle' });
   const suppressNextClickRef = useRef(false);
+
+  // Geometry only rebuilds when the island layout itself changes.
+  const signature = getBoardSignature(board);
+  const boardRef = useRef(board);
+  boardRef.current = board;
+  const geo = useMemo(
+    () => buildBoardGeometry(boardRef.current, hexSize),
+    [signature, hexSize],
+  );
 
   const currentHighlight = hovered ?? activeElement;
   const highlightedHexSet = useMemo(() => new Set(highlightedHexIds), [highlightedHexIds]);
@@ -674,16 +532,74 @@ export function HexBoard({
     [legalHexIds],
   );
 
-  const updateHovered = (next: BoardSelection | null) => {
-    setHovered(next);
-    onHoverElement?.(next);
+  const isVertexTarget = useCallback(
+    (id: string) =>
+      (buildMode === 'settlement' || buildMode === 'city') &&
+      (legalVertexSet ? legalVertexSet.has(id) : !settlements[id]),
+    [buildMode, legalVertexSet, settlements],
+  );
+  const isEdgeTarget = useCallback(
+    (id: string) =>
+      buildMode === 'road' && !roads[id] && (legalEdgeSet ? legalEdgeSet.has(id) : true),
+    [buildMode, legalEdgeSet, roads],
+  );
+
+  const pulseVertexIds = useMemo(
+    () => (buildMode === 'settlement' || buildMode === 'city' ? geo.vertices.filter((v) => isVertexTarget(v.id)) : []),
+    [buildMode, geo, isVertexTarget],
+  );
+  const pulseEdges = useMemo(
+    () => (buildMode === 'road' ? geo.edges.filter((e) => isEdgeTarget(e.id)) : []),
+    [buildMode, geo, isEdgeTarget],
+  );
+  const pulseHexes = useMemo(
+    () => (legalHexSet ? geo.hexes.filter((h) => legalHexSet.has(h.id)) : []),
+    [geo, legalHexSet],
+  );
+
+  /* ---------------------------- Hover & selection --------------------------- */
+
+  const onHoverRef = useRef(onHoverElement);
+  onHoverRef.current = onHoverElement;
+  const onSelectRef = useRef(onSelectElement);
+  onSelectRef.current = onSelectElement;
+
+  const readTarget = (target: EventTarget | null): BoardSelection | null => {
+    const el = (target as Element | null)?.closest?.('[data-hit-kind]');
+    if (!el) return null;
+    const kind = el.getAttribute('data-hit-kind');
+    const id = el.getAttribute('data-hit-id');
+    if (!id || (kind !== 'hex' && kind !== 'edge' && kind !== 'vertex')) return null;
+    return { kind, id };
   };
 
-  const clearHoveredIfMatches = (target: BoardSelection) => {
-    if (hovered?.kind === target.kind && hovered.id === target.id) {
-      updateHovered(null);
-    }
-  };
+  const handleOver = useCallback((event: React.PointerEvent<SVGGElement>) => {
+    const next = readTarget(event.target);
+    if (!next) return;
+    setHovered((prev) => (prev?.kind === next.kind && prev.id === next.id ? prev : next));
+    onHoverRef.current?.(next);
+  }, []);
+
+  const handleOut = useCallback((event: React.PointerEvent<SVGGElement>) => {
+    const left = readTarget(event.target);
+    if (!left) return;
+    setHovered((prev) => {
+      if (prev?.kind === left.kind && prev.id === left.id) {
+        onHoverRef.current?.(null);
+        return null;
+      }
+      return prev;
+    });
+  }, []);
+
+  const handlePick = useCallback((event: React.MouseEvent<SVGGElement>) => {
+    const picked = readTarget(event.target);
+    if (!picked) return;
+    event.stopPropagation();
+    onSelectRef.current?.(picked);
+  }, []);
+
+  /* ------------------------------- Pan & zoom ------------------------------- */
 
   const applyZoom = useCallback((nextScale: number, anchorX = 0, anchorY = 0) => {
     setTransform((prev) => {
@@ -844,35 +760,98 @@ export function HexBoard({
     }
   };
 
-  const { viewBox, oceanRadius, shorelineHexPolygons } = useMemo(() => {
-    const islandCircumradius = hexSize * Math.sqrt(3 * board.radius * (board.radius + 1) + 1);
-    const radius = islandCircumradius + hexSize * 0.92;
-    const halfExtent = radius + 28;
+  /* --------------------------- Production feedback -------------------------- */
 
-    const shorelinePolys = board.hexes.map((hex) =>
-      getHexCorners(hex.coord, hexSize)
-        .map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`)
-        .join(' '),
-    );
+  const latestForFloatsRef = useRef({ board, settlements, highlightedHexIds, viewerPlayerId });
+  latestForFloatsRef.current = { board, settlements, highlightedHexIds, viewerPlayerId };
+  const lastPulseRef = useRef(highlightPulseKey);
 
-    return {
-      viewBox: `${-halfExtent} ${-halfExtent} ${halfExtent * 2} ${halfExtent * 2}`,
-      oceanRadius: radius,
-      shorelineHexPolygons: shorelinePolys,
-    };
-  }, [board.hexes, board.radius, hexSize]);
-
-  const vertexPositions = useMemo(() => {
-    const map: Record<string, { readonly x: number; readonly y: number }> = {};
-    for (const vertex of board.vertices) {
-      map[vertex.id] = latticeToPixel(vertex.u, vertex.v, hexSize);
+  useEffect(() => {
+    if (highlightPulseKey === lastPulseRef.current) return;
+    lastPulseRef.current = highlightPulseKey;
+    const latest = latestForFloatsRef.current;
+    const gains = new Map<string, ResourceFloatItem>();
+    for (const hexId of latest.highlightedHexIds) {
+      const hex = latest.board.hexesById[hexId];
+      if (!hex || hex.terrain === 'desert') continue;
+      for (const vertexId of hex.vertexIds) {
+        const building = latest.settlements[vertexId];
+        if (!building) continue;
+        const key = `${vertexId}:${hex.terrain}`;
+        const prev = gains.get(key);
+        const amount = (prev?.amount ?? 0) + (building.isCity ? 2 : 1);
+        gains.set(key, {
+          id: `${highlightPulseKey}:${key}`,
+          vertexId,
+          resource: hex.terrain,
+          amount,
+          color: building.color,
+          toHud: Boolean(latest.viewerPlayerId && building.ownerId === latest.viewerPlayerId),
+          delayMs: 0,
+        });
+      }
     }
-    return map;
-  }, [board.vertices, hexSize]);
+    const items = Array.from(gains.values()).map((item, idx) => ({
+      ...item,
+      delayMs: 380 + idx * 110,
+    }));
+    setFloats(items);
+  }, [highlightPulseKey]);
 
-  const handleSelect = (selection: BoardSelection | null) => {
-    onSelectElement?.(selection);
-  };
+  const handleFloatDone = useCallback((id: string) => {
+    setFloats((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  /* ------------------------------ Dynamic pieces ---------------------------- */
+
+  const roadPieces = useMemo(
+    () =>
+      Object.entries(roads).map(([edgeId, color]) => {
+        const edge = geo.edges.find((e) => e.id === edgeId);
+        return edge ? { edgeId, color, edge } : null;
+      }),
+    [geo, roads],
+  );
+
+  const buildingPieces = useMemo(
+    () =>
+      Object.entries(settlements)
+        .map(([vertexId, building]) => ({ vertexId, building, pos: geo.vertexPos[vertexId] }))
+        .filter((b) => b.pos)
+        .sort((a, b) => a.pos.y - b.pos.y),
+    [geo, settlements],
+  );
+
+  const robberHex = geo.hexById[board.robberHexId];
+
+  // Hover preview in build mode (desktop); an explicit ghost (pending confirm) wins.
+  const effectiveGhost: GhostPiece | null = useMemo(() => {
+    if (ghost) return ghost;
+    if (!hovered || !ghostColor || !buildMode) return null;
+    if (hovered.kind === 'vertex' && isVertexTarget(hovered.id)) {
+      return { kind: 'vertex', id: hovered.id, piece: buildMode, color: ghostColor };
+    }
+    if (hovered.kind === 'edge' && isEdgeTarget(hovered.id)) {
+      return { kind: 'edge', id: hovered.id, piece: 'road', color: ghostColor };
+    }
+    return null;
+  }, [buildMode, ghost, ghostColor, hovered, isEdgeTarget, isVertexTarget]);
+
+  const ghostEdge = effectiveGhost?.kind === 'edge' ? geo.edges.find((e) => e.id === effectiveGhost.id) : undefined;
+  const ghostVertex = effectiveGhost?.kind === 'vertex' ? geo.vertexPos[effectiveGhost.id] : undefined;
+
+  const hoverHex = currentHighlight?.kind === 'hex' ? geo.hexById[currentHighlight.id] : undefined;
+  const hoverEdge =
+    currentHighlight?.kind === 'edge' && (!legalEdgeSet || legalEdgeSet.has(currentHighlight.id))
+      ? geo.edges.find((e) => e.id === currentHighlight.id)
+      : undefined;
+  const hoverVertex =
+    currentHighlight?.kind === 'vertex' && (!legalVertexSet || legalVertexSet.has(currentHighlight.id))
+      ? geo.vertexPos[currentHighlight.id]
+      : undefined;
+
+  const isProducing = highlightedHexSet.size > 0;
+  const k = hexSize / 64;
 
   const isZoomModified =
     Math.abs(transform.scale - 1) > 0.02 ||
@@ -882,7 +861,9 @@ export function HexBoard({
   return (
     <div
       ref={viewportRef}
-      className={`hex-board-viewport ${isDragging ? 'is-dragging' : ''}`}
+      className={`hex-board-viewport ${isDragging ? 'is-dragging' : ''} ${
+        buildMode ? `is-building mode-${buildMode}` : ''
+      } ${legalHexSet && legalHexSet.size > 0 ? 'is-robber-mode' : ''}`}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerEnd}
@@ -896,543 +877,305 @@ export function HexBoard({
             transform: `translate3d(${transform.x}px, ${transform.y}px, 0) scale(${transform.scale})`,
           }}
         >
-          <svg
-            viewBox={viewBox}
-            className="hex-board-svg"
-            role="img"
-            aria-label="Tablero hexagonal del archipiélago con 19 losetas, 54 vértices, 72 aristas y 9 puertos"
-            onClick={() => handleSelect(null)}
-          >
-            <defs>
-              {/* Coastal turquoise -> deep ocean blue gradient */}
-              <radialGradient id="catan-ocean-grad" cx="50%" cy="46%" r="58%">
-                <stop offset="0%" stopColor="#2ca7c2" />
-                <stop offset="52%" stopColor="#166996" />
-                <stop offset="82%" stopColor="#0a3b61" />
-                <stop offset="100%" stopColor="#04182e" />
-              </radialGradient>
+          <div className="hex-board-stack">
+            <SeaBaseLayer geo={geo} />
+            <WaveletLayer geo={geo} />
+            <SwellLayer geo={geo} phase={0} />
+            <SwellLayer geo={geo} phase={1} />
 
-              <linearGradient id="catan-mahogany-rim" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stopColor="#925b29" />
-                <stop offset="50%" stopColor="#5a3214" />
-                <stop offset="100%" stopColor="#351b09" />
-              </linearGradient>
+            <svg
+              ref={mainSvgRef}
+              viewBox={geo.viewBox}
+              className="board-layer board-layer-main"
+              role="img"
+              aria-label={`Tablero del archipiélago con ${board.hexes.length} losetas, ${board.vertices.length} vértices, ${board.edges.length} aristas y ${board.ports.length} puertos`}
+              onClick={() => onSelectRef.current?.(null)}
+            >
+              <defs>
+                <BiomeDefs />
+                <PieceDefs />
+              </defs>
 
-              <linearGradient id="catan-token-grad" x1="0%" y1="0%" x2="0%" y2="100%">
-                <stop offset="0%" stopColor="#fffdf6" />
-                <stop offset="65%" stopColor="#f3e5c7" />
-                <stop offset="100%" stopColor="#dec99e" />
-              </linearGradient>
+              <IslandBaseLayer geo={geo} />
+              <PortsLayer geo={geo} />
+              <TilesLayer geo={geo} />
 
-              {/* Subtle tactile cardboard linen pattern */}
-              <pattern
-                id="catan-cardboard-pattern"
-                width="10"
-                height="10"
-                patternUnits="userSpaceOnUse"
-              >
-                <path
-                  d="M0 5 H10 M5 0 V10"
-                  stroke="#fff8e8"
-                  strokeWidth="0.45"
-                  opacity="0.22"
-                />
-                <path
-                  d="M0 0 L10 10 M10 0 L0 10"
-                  stroke="#1c1106"
-                  strokeWidth="0.35"
-                  opacity="0.16"
-                />
-              </pattern>
+              {/* Robber target outlines (static during MOVE_ROBBER) */}
+              {pulseHexes.length > 0 && (
+                <g pointerEvents="none">
+                  {pulseHexes.map((hex) => (
+                    <polygon
+                      key={hex.id}
+                      points={pointsToString(insetCorners(hex, TILE_INSET).map((p) => ({ x: p.x + hex.cx, y: p.y + hex.cy })))}
+                      fill="none"
+                      stroke="#f3c6a0"
+                      strokeOpacity="0.75"
+                      strokeWidth={1.6 * k}
+                      strokeDasharray={`${6 * k} ${4 * k}`}
+                    />
+                  ))}
+                </g>
+              )}
 
-              {/* Subtle SVG turbulence grain for sea & island shelf */}
-              <filter id="catan-island-relief" x="-15%" y="-15%" width="130%" height="130%">
-                <feDropShadow dx="0" dy="10" stdDeviation="11" floodColor="#020813" floodOpacity="0.65" />
-              </filter>
-
-              <filter id="catan-sea-texture" x="-5%" y="-5%" width="110%" height="110%">
-                <feTurbulence
-                  type="fractalNoise"
-                  baseFrequency="0.028"
-                  numOctaves="2"
-                  result="seaNoise"
-                />
-                <feColorMatrix
-                  type="matrix"
-                  values="0 0 0 0 0.7  0 0 0 0 0.92  0 0 0 0 1  0 0 0 0.08 0"
-                  in="seaNoise"
-                  result="tintedNoise"
-                />
-                <feComposite in="tintedNoise" in2="SourceGraphic" operator="atop" />
-              </filter>
-
-              <filter id="catan-piece-shadow" x="-35%" y="-35%" width="170%" height="170%">
-                <feDropShadow dx="1.2" dy="3.2" stdDeviation="2.2" floodColor="#020617" floodOpacity="0.55" />
-              </filter>
-
-              <filter id="catan-board-shadow" x="-15%" y="-15%" width="135%" height="135%">
-                <feDropShadow dx="0" dy="14" stdDeviation="14" floodColor="#01040c" floodOpacity="0.72" />
-              </filter>
-
-              {(Object.keys(TERRAIN_VISUALS) as TerrainType[]).map((terrain) => {
-                const visual = TERRAIN_VISUALS[terrain];
-                return (
-                  <linearGradient
-                    key={terrain}
-                    id={`catan-terrain-${terrain}`}
-                    x1="12%"
-                    y1="0%"
-                    x2="88%"
-                    y2="100%"
-                  >
-                    <stop offset="0%" stopColor={visual.gradientStart} />
-                    <stop offset="100%" stopColor={visual.gradientEnd} />
-                  </linearGradient>
-                );
-              })}
-            </defs>
-
-            {/* Outer Mahogany & Brass Ocean Frame */}
-            <circle
-              cx="0"
-              cy="0"
-              r={oceanRadius + 8}
-              fill="url(#catan-mahogany-rim)"
-              stroke="#d4a644"
-              strokeWidth="2.2"
-              filter="url(#catan-board-shadow)"
-            />
-            <circle
-              cx="0"
-              cy="0"
-              r={oceanRadius}
-              fill="url(#catan-ocean-grad)"
-              stroke="#d4a644"
-              strokeWidth="1.6"
-            />
-            <circle
-              cx="0"
-              cy="0"
-              r={oceanRadius - 4}
-              fill="rgba(255,255,255,0.02)"
-              filter="url(#catan-sea-texture)"
-              pointerEvents="none"
-            />
-
-            {/* Subtle compass/nautical wave rings */}
-            <circle
-              cx="0"
-              cy="0"
-              r={oceanRadius - 12}
-              fill="none"
-              stroke="rgba(186, 230, 253, 0.2)"
-              strokeWidth="1"
-              strokeDasharray="8 8"
-            />
-            <circle
-              cx="0"
-              cy="0"
-              r={oceanRadius - 32}
-              fill="none"
-              stroke="rgba(186, 230, 253, 0.1)"
-              strokeWidth="1.2"
-              strokeDasharray="18 14"
-            />
-
-            {/* Island ambient shadow & turquoise shoal halo */}
-            <g pointerEvents="none" filter="url(#catan-island-relief)">
-              {shorelineHexPolygons.map((points, index) => (
+              {/* Hover highlight */}
+              {hoverHex && (
                 <polygon
-                  key={`shoal-${index}`}
-                  points={points}
-                  fill="#299bb3"
-                  stroke="#35b4cc"
-                  strokeWidth={hexSize * 0.25}
-                  strokeLinejoin="round"
-                  opacity={0.78}
+                  points={pointsToString(insetCorners(hoverHex, TILE_INSET).map((p) => ({ x: p.x + hoverHex.cx, y: p.y + hoverHex.cy })))}
+                  fill={legalHexSet?.has(hoverHex.id) ? 'rgba(179, 18, 42, 0.22)' : 'rgba(255, 246, 221, 0.1)'}
+                  stroke={legalHexSet?.has(hoverHex.id) ? '#f2a0a8' : 'rgba(255, 246, 221, 0.45)'}
+                  strokeWidth={2 * k}
+                  pointerEvents="none"
                 />
-              ))}
-              {shorelineHexPolygons.map((points, index) => (
-                <polygon
-                  key={`sand-${index}`}
-                  points={points}
-                  fill="#ead7b7"
-                  stroke="#e3c99b"
-                  strokeWidth={hexSize * 0.14}
-                  strokeLinejoin="round"
+              )}
+
+              {/* Placement guides under the pieces */}
+              {pulseEdges.length > 0 && (
+                <g pointerEvents="none">
+                  {pulseEdges.map((edge) => (
+                    <line
+                      key={edge.id}
+                      x1={edge.a.x}
+                      y1={edge.a.y}
+                      x2={edge.b.x}
+                      y2={edge.b.y}
+                      stroke="#fff3cf"
+                      strokeOpacity="0.85"
+                      strokeWidth={2.4 * k}
+                      strokeDasharray={`${3 * k} ${3 * k}`}
+                      strokeLinecap="round"
+                    />
+                  ))}
+                </g>
+              )}
+
+              {/* Roads */}
+              <g>
+                {roadPieces.map((piece) =>
+                  piece ? (
+                    <Road3D
+                      key={piece.edgeId}
+                      x1={piece.edge.a.x}
+                      y1={piece.edge.a.y}
+                      x2={piece.edge.b.x}
+                      y2={piece.edge.b.y}
+                      color={piece.color}
+                      hexSize={hexSize}
+                    />
+                  ) : null,
+                )}
+              </g>
+
+              {hoverEdge && (
+                <line
+                  x1={hoverEdge.a.x}
+                  y1={hoverEdge.a.y}
+                  x2={hoverEdge.b.x}
+                  y2={hoverEdge.b.y}
+                  stroke="#fff3cf"
+                  strokeOpacity="0.55"
+                  strokeWidth={12 * k}
+                  strokeLinecap="round"
+                  pointerEvents="none"
                 />
-              ))}
-            </g>
+              )}
 
-            {/* 9 Wooden Piers & Port Discs */}
-            <g pointerEvents="none">
-              {board.ports.map((port: Port) => {
-                const pA = vertexPositions[port.vertexIds[0]];
-                const pB = vertexPositions[port.vertexIds[1]];
-                if (!pA || !pB) {
-                  return null;
-                }
-                const mx = (pA.x + pB.x) / 2;
-                const my = (pA.y + pB.y) / 2;
-                const dist = Math.max(1, Math.hypot(mx, my));
-                const nx = mx / dist;
-                const ny = my / dist;
-                const bx = mx + nx * (hexSize * 0.5);
-                const by = my + ny * (hexSize * 0.5);
-                const meta = port.resource ? RESOURCE_META[port.resource] : null;
-                const badgeRadius = hexSize * 0.255;
-
-                // Cross-planks along each wooden pier
-                const plankT = [0.32, 0.56, 0.78];
-
-                return (
-                  <g key={port.id}>
-                    {/* Pier water shadows */}
-                    <line
-                      x1={pA.x + 1.5}
-                      y1={pA.y + 3}
-                      x2={bx + 1.5}
-                      y2={by + 3}
-                      stroke="rgba(2, 6, 23, 0.45)"
-                      strokeWidth={4.5}
-                      strokeLinecap="round"
+              {/* Legal vertex cores */}
+              {pulseVertexIds.length > 0 && (
+                <g pointerEvents="none">
+                  {pulseVertexIds.map((v) => (
+                    <circle
+                      key={v.id}
+                      cx={v.x}
+                      cy={v.y}
+                      r={4.6 * k}
+                      fill="#fff3cf"
+                      stroke="#3b2a10"
+                      strokeWidth={1.2 * k}
                     />
-                    <line
-                      x1={pB.x + 1.5}
-                      y1={pB.y + 3}
-                      x2={bx + 1.5}
-                      y2={by + 3}
-                      stroke="rgba(2, 6, 23, 0.45)"
-                      strokeWidth={4.5}
-                      strokeLinecap="round"
-                    />
+                  ))}
+                </g>
+              )}
 
-                    {/* Wooden dock beams */}
-                    <line
-                      x1={pA.x}
-                      y1={pA.y}
-                      x2={bx}
-                      y2={by}
-                      stroke="#6d4019"
-                      strokeWidth={4.4}
-                      strokeLinecap="round"
-                    />
-                    <line
-                      x1={pB.x}
-                      y1={pB.y}
-                      x2={bx}
-                      y2={by}
-                      stroke="#6d4019"
-                      strokeWidth={4.4}
-                      strokeLinecap="round"
-                    />
-                    <line
-                      x1={pA.x}
-                      y1={pA.y}
-                      x2={bx}
-                      y2={by}
-                      stroke="#c88d4b"
-                      strokeWidth={2}
-                      strokeLinecap="round"
-                    />
-                    <line
-                      x1={pB.x}
-                      y1={pB.y}
-                      x2={bx}
-                      y2={by}
-                      stroke="#c88d4b"
-                      strokeWidth={2}
-                      strokeLinecap="round"
-                    />
+              {/* Ports & citadels */}
+              <g>
+                {buildingPieces.map(({ vertexId, building, pos }) => (
+                  <g key={`${vertexId}:${building.isCity ? 'c' : 's'}`} transform={`translate(${pos.x} ${pos.y})`}>
+                    {building.isCity ? (
+                      <City3D color={building.color} hexSize={hexSize} />
+                    ) : (
+                      <Settlement3D color={building.color} hexSize={hexSize} />
+                    )}
+                  </g>
+                ))}
+              </g>
 
-                    {/* Wooden cross-planks */}
-                    {plankT.map((t) => {
-                      const ax = pA.x + (bx - pA.x) * t;
-                      const ay = pA.y + (by - pA.y) * t;
-                      const cx = pB.x + (bx - pB.x) * t;
-                      const cy = pB.y + (by - pB.y) * t;
-                      return (
-                        <line
-                          key={t}
-                          x1={ax}
-                          y1={ay}
-                          x2={cx}
-                          y2={cy}
-                          stroke="#9e642d"
-                          strokeWidth={2.4}
-                          strokeLinecap="round"
-                        />
-                      );
-                    })}
+              {hoverVertex && (
+                <circle
+                  cx={hoverVertex.x}
+                  cy={hoverVertex.y}
+                  r={13 * k}
+                  fill="rgba(255, 243, 207, 0.22)"
+                  stroke="#fff3cf"
+                  strokeWidth={1.6 * k}
+                  pointerEvents="none"
+                />
+              )}
 
-                    {/* Port dock pilings */}
-                    <circle cx={pA.x} cy={pA.y} r={2.8} fill="#4b290d" stroke="#d4a644" strokeWidth="0.7" />
-                    <circle cx={pB.x} cy={pB.y} r={2.8} fill="#4b290d" stroke="#d4a644" strokeWidth="0.7" />
+              {/* Corsair */}
+              {robberHex && (
+                <g key={robberHex.id} transform={`translate(${robberHex.cx} ${robberHex.cy - hexSize * 0.05})`}>
+                  <Corsair3D hexSize={hexSize} />
+                </g>
+              )}
 
-                    {/* Harbor Port Medallion */}
-                    <g transform={`translate(${bx}, ${by})`} filter="url(#catan-piece-shadow)">
-                      <circle cx="0" cy="1.8" r={badgeRadius} fill="#4b2c10" />
-                      <circle
-                        r={badgeRadius}
-                        fill={meta ? meta.accentDark : '#16243b'}
-                        stroke="#e2be67"
-                        strokeWidth={2}
-                      />
-                      <circle
-                        r={badgeRadius - 2.6}
-                        fill="none"
-                        stroke={meta ? meta.color : 'rgba(243, 212, 120, 0.5)'}
-                        strokeWidth={0.9}
-                      />
-                      <text
-                        x="0"
-                        y={meta ? -3.2 : 0.5}
-                        textAnchor="middle"
-                        dominantBaseline="central"
-                        fill="#fef3c7"
-                        fontSize={hexSize * 0.165}
-                        fontWeight={800}
-                      >
-                        {port.ratio}:1
-                      </text>
-                      {meta && (
-                        <text
-                          x="0"
-                          y={badgeRadius * 0.45}
-                          textAnchor="middle"
-                          dominantBaseline="central"
-                          fill={meta.color}
-                          fontSize={hexSize * 0.11}
-                          fontWeight={700}
-                        >
-                          {meta.shortLabel}
-                        </text>
+              {/* Ghost preview */}
+              {effectiveGhost && (ghostEdge || ghostVertex) && (
+                <g className="piece-ghost" pointerEvents="none">
+                  {ghostEdge && (
+                    <Road3D
+                      x1={ghostEdge.a.x}
+                      y1={ghostEdge.a.y}
+                      x2={ghostEdge.b.x}
+                      y2={ghostEdge.b.y}
+                      color={effectiveGhost.color}
+                      hexSize={hexSize}
+                    />
+                  )}
+                  {ghostVertex && (
+                    <g transform={`translate(${ghostVertex.x} ${ghostVertex.y})`}>
+                      {effectiveGhost.piece === 'city' ? (
+                        <City3D color={effectiveGhost.color} hexSize={hexSize} ghost />
+                      ) : (
+                        <Settlement3D color={effectiveGhost.color} hexSize={hexSize} ghost />
                       )}
                     </g>
-                  </g>
-                );
-              })}
-            </g>
+                  )}
+                </g>
+              )}
 
-            {/* 19 Die-Cut Hex Tiles */}
-            <g>
-              {board.hexes.map((hex) => {
-                const isHighlighted =
-                  currentHighlight?.kind === 'hex' && currentHighlight.id === hex.id;
-                const isProducing = highlightedHexSet.has(hex.id);
-                const isRobberTarget = legalHexSet ? legalHexSet.has(hex.id) : false;
+              <HitLayer
+                geo={geo}
+                legalVertexKey={pulseVertexIds.map((v) => v.id).join(KEY_SEPARATOR)}
+                legalEdgeKey={pulseEdges.map((e) => e.id).join(KEY_SEPARATOR)}
+                legalHexKey={pulseHexes.map((h) => h.id).join(KEY_SEPARATOR)}
+                onOver={handleOver}
+                onOut={handleOut}
+                onPick={handlePick}
+              />
+            </svg>
 
-                return (
-                  <HexTileView
-                    key={hex.id}
-                    hex={hex}
-                    hexSize={hexSize}
-                    isHighlighted={isHighlighted}
-                    isProducing={isProducing}
-                    isRobberTarget={isRobberTarget}
-                    highlightPulseKey={highlightPulseKey}
-                    onEnter={() => updateHovered({ kind: 'hex', id: hex.id })}
-                    onLeave={() => clearHoveredIfMatches({ kind: 'hex', id: hex.id })}
-                    onSelect={() => handleSelect({ kind: 'hex', id: hex.id })}
-                  />
-                );
-              })}
-            </g>
-
-            {/* 72 Interactive Edges (3D Isometric Maritime Routes) */}
-            <g>
-              {board.edges.map((edge) => {
-                const pA = vertexPositions[edge.vertexIds[0]];
-                const pB = vertexPositions[edge.vertexIds[1]];
-                const roadColor = roads[edge.id];
-                const isLegalEdge = legalEdgeSet ? legalEdgeSet.has(edge.id) : !roadColor;
-                const showRoadTarget = buildMode === 'road' && isLegalEdge && !roadColor;
-                const canHoverHighlight = !legalEdgeSet || isLegalEdge;
-                const isActive =
-                  canHoverHighlight &&
-                  currentHighlight?.kind === 'edge' &&
-                  currentHighlight.id === edge.id;
-
-                return (
-                  <g
-                    key={edge.id}
-                    onPointerEnter={() => updateHovered({ kind: 'edge', id: edge.id })}
-                    onPointerLeave={() => clearHoveredIfMatches({ kind: 'edge', id: edge.id })}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      handleSelect({ kind: 'edge', id: edge.id });
-                    }}
-                    style={{ cursor: showRoadTarget ? 'pointer' : 'default' }}
-                  >
-                    {(isActive || showRoadTarget) && (
-                      <line
-                        x1={pA.x}
-                        y1={pA.y}
-                        x2={pB.x}
-                        y2={pB.y}
-                        stroke={
-                          isActive
-                            ? 'rgba(56, 189, 248, 0.56)'
-                            : 'rgba(56, 189, 248, 0.34)'
-                        }
-                        strokeWidth={isActive ? 14 : 11}
-                        strokeLinecap="round"
-                        pointerEvents="none"
+            {/* Dice production spotlight (opacity animated on the compositor) */}
+            {isProducing && (
+              <svg
+                key={`dim-${highlightPulseKey}`}
+                viewBox={geo.viewBox}
+                className="board-layer board-fx-dim"
+                aria-hidden="true"
+              >
+                {geo.hexes
+                  .filter((hex) => !highlightedHexSet.has(hex.id))
+                  .map((hex) => (
+                    <polygon key={hex.id} points={hex.points} fill="#050a12" opacity="0.38" />
+                  ))}
+              </svg>
+            )}
+            {isProducing && (
+              <svg
+                key={`glow-${highlightPulseKey}`}
+                viewBox={geo.viewBox}
+                className="board-layer board-fx-produce"
+                aria-hidden="true"
+              >
+                <defs>
+                  <radialGradient id="ob-produce-light" cx="50%" cy="45%" r="60%">
+                    <stop offset="0%" stopColor="#fff5c8" stopOpacity="0.05" />
+                    <stop offset="70%" stopColor="#ffd76a" stopOpacity="0.28" />
+                    <stop offset="100%" stopColor="#ffb93b" stopOpacity="0.55" />
+                  </radialGradient>
+                </defs>
+                {geo.hexes
+                  .filter((hex) => highlightedHexSet.has(hex.id))
+                  .map((hex) => (
+                    <g key={hex.id}>
+                      <polygon
+                        points={hex.points}
+                        fill="url(#ob-produce-light)"
+                        stroke="#ffe08a"
+                        strokeWidth={4 * k}
+                        strokeLinejoin="round"
                       />
-                    )}
-
-                    {roadColor ? (
-                      <g pointerEvents="none">
-                        {/* Cast shadow on board */}
-                        <line
-                          x1={pA.x + 1.5}
-                          y1={pA.y + 3.2}
-                          x2={pB.x + 1.5}
-                          y2={pB.y + 3.2}
-                          stroke="rgba(2, 6, 23, 0.55)"
-                          strokeWidth={9}
-                          strokeLinecap="round"
-                        />
-                        {/* 3D shaded base edge */}
-                        <line
-                          x1={pA.x}
-                          y1={pA.y + 1.8}
-                          x2={pB.x}
-                          y2={pB.y + 1.8}
-                          stroke="#0f172a"
-                          strokeWidth={8.5}
-                          strokeLinecap="round"
-                        />
-                        <line
-                          x1={pA.x}
-                          y1={pA.y + 1.2}
-                          x2={pB.x}
-                          y2={pB.y + 1.2}
-                          stroke={roadColor}
-                          strokeWidth={6.5}
-                          strokeLinecap="round"
-                        />
-                        {/* Top specular ridge */}
-                        <line
-                          x1={pA.x}
-                          y1={pA.y - 0.6}
-                          x2={pB.x}
-                          y2={pB.y - 0.6}
-                          stroke="#fffbeb"
-                          strokeWidth={2.1}
-                          strokeLinecap="round"
-                          opacity={0.75}
-                        />
-                      </g>
-                    ) : (
-                      <line
-                        x1={pA.x}
-                        y1={pA.y}
-                        x2={pB.x}
-                        y2={pB.y}
-                        stroke={
-                          isActive
-                            ? '#38bdf8'
-                            : showRoadTarget
-                              ? '#7dd3fc'
-                              : 'rgba(234, 215, 183, 0.2)'
-                        }
-                        strokeWidth={isActive ? 6 : showRoadTarget ? 4.2 : 1.4}
-                        strokeLinecap="round"
-                        pointerEvents="none"
+                      <circle
+                        cx={hex.cx}
+                        cy={hex.cy + hexSize * 0.07}
+                        r={hexSize * 0.38}
+                        fill="none"
+                        stroke="#fff0b0"
+                        strokeWidth={2.6 * k}
                       />
-                    )}
+                    </g>
+                  ))}
+              </svg>
+            )}
 
+            {/* Legal-target pulses (only provided during the local player's turn) */}
+            {(pulseVertexIds.length > 0 || pulseEdges.length > 0 || pulseHexes.length > 0) && (
+              <svg viewBox={geo.viewBox} className="board-layer board-fx-pulse" aria-hidden="true">
+                {pulseHexes.map((hex) => {
+                  const pts = pointsToString(
+                    insetCorners(hex, TILE_INSET * 0.95).map((p) => ({ x: p.x + hex.cx, y: p.y + hex.cy })),
+                  );
+                  return (
+                    <g key={hex.id}>
+                      <polygon points={pts} fill="rgba(163, 18, 42, 0.16)" stroke="#2a0a0e" strokeOpacity="0.55" strokeWidth={6 * k} strokeLinejoin="round" />
+                      <polygon points={pts} fill="none" stroke="#ff8a98" strokeWidth={3.2 * k} strokeLinejoin="round" />
+                    </g>
+                  );
+                })}
+                {pulseEdges.map((edge) => (
+                  <g key={edge.id}>
                     <line
-                      x1={pA.x}
-                      y1={pA.y}
-                      x2={pB.x}
-                      y2={pB.y}
-                      stroke="transparent"
-                      strokeWidth={15}
+                      x1={edge.a.x}
+                      y1={edge.a.y}
+                      x2={edge.b.x}
+                      y2={edge.b.y}
+                      stroke="#2a1a08"
+                      strokeOpacity="0.55"
+                      strokeWidth={12 * k}
+                      strokeLinecap="round"
+                    />
+                    <line
+                      x1={edge.a.x}
+                      y1={edge.a.y}
+                      x2={edge.b.x}
+                      y2={edge.b.y}
+                      stroke="#ffd866"
+                      strokeWidth={7 * k}
+                      strokeLinecap="round"
+                    />
+                    <line
+                      x1={edge.a.x}
+                      y1={edge.a.y}
+                      x2={edge.b.x}
+                      y2={edge.b.y}
+                      stroke="#fffbe8"
+                      strokeWidth={2.4 * k}
                       strokeLinecap="round"
                     />
                   </g>
-                );
-              })}
-            </g>
-
-            {/* 54 Interactive Vertices (3D Isometric Puertos & Ciudadelas) */}
-            <g>
-              {board.vertices.map((vertex) => {
-                const pos = vertexPositions[vertex.id];
-                const building = settlements[vertex.id];
-                const isVertexTargetedMode =
-                  buildMode === 'settlement' || buildMode === 'city';
-                const isLegalVertex = legalVertexSet
-                  ? legalVertexSet.has(vertex.id)
-                  : !building;
-                const isPlacementTarget = isVertexTargetedMode && isLegalVertex;
-                const canHoverHighlight = !legalVertexSet || isLegalVertex;
-                const isActive =
-                  canHoverHighlight &&
-                  currentHighlight?.kind === 'vertex' &&
-                  currentHighlight.id === vertex.id;
-
-                return (
-                  <g
-                    key={vertex.id}
-                    transform={`translate(${pos.x}, ${pos.y})`}
-                    onPointerEnter={() => updateHovered({ kind: 'vertex', id: vertex.id })}
-                    onPointerLeave={() => clearHoveredIfMatches({ kind: 'vertex', id: vertex.id })}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      handleSelect({ kind: 'vertex', id: vertex.id });
-                    }}
-                    style={{ cursor: isPlacementTarget ? 'pointer' : 'default' }}
-                  >
-                    {(isActive || isPlacementTarget) && (
-                      <circle
-                        r={isActive ? 15 : 12}
-                        fill={
-                          isActive
-                            ? 'rgba(251, 191, 36, 0.44)'
-                            : 'rgba(251, 191, 36, 0.28)'
-                        }
-                        stroke={isPlacementTarget ? '#fde047' : 'none'}
-                        strokeWidth={isPlacementTarget ? 1.5 : 0}
-                        pointerEvents="none"
-                      />
-                    )}
-
-                    {building ? (
-                      <IsometricBuildingMiniature
-                        color={building.color}
-                        isCity={building.isCity}
-                      />
-                    ) : (
-                      <circle
-                        r={isActive ? 7.5 : isPlacementTarget ? 6.4 : 3}
-                        fill={
-                          isActive
-                            ? '#fbbf24'
-                            : isPlacementTarget
-                              ? '#fde047'
-                              : 'rgba(20, 14, 8, 0.55)'
-                        }
-                        stroke={
-                          isActive || isPlacementTarget
-                            ? '#fffbeb'
-                            : 'rgba(234, 215, 183, 0.42)'
-                        }
-                        strokeWidth={isActive || isPlacementTarget ? 2 : 1}
-                        pointerEvents="none"
-                      />
-                    )}
-
-                    <circle r={14} fill="transparent" />
+                ))}
+                {pulseVertexIds.map((v) => (
+                  <g key={v.id}>
+                    <circle cx={v.x} cy={v.y} r={11 * k} fill="rgba(255, 216, 102, 0.3)" stroke="#2a1a08" strokeOpacity="0.55" strokeWidth={4.5 * k} />
+                    <circle cx={v.x} cy={v.y} r={11 * k} fill="none" stroke="#ffd866" strokeWidth={2.6 * k} />
                   </g>
-                );
-              })}
-            </g>
-          </svg>
+                ))}
+              </svg>
+            )}
+          </div>
         </div>
       </div>
+
+      <ResourceFloats items={floats} anchorRef={mainSvgRef} onDone={handleFloatDone} />
 
       {enableNavigation && (
         <div className="board-zoom-controls" aria-label="Controles de zoom del tablero">

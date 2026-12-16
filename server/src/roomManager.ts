@@ -10,6 +10,7 @@ import {
   counterPlayerTrade,
   createGameState,
   DEFAULT_PLAYER_PRESETS,
+  discardResources,
   endTurn,
   filterStateForPlayer,
   getActivePlayer,
@@ -308,8 +309,11 @@ export class RoomManager {
       action.type === TRADE_ACTION_TYPES.REJECT ||
       action.type === TRADE_ACTION_TYPES.COUNTER;
 
+    // Any player owing cards after a 7 may discard out of turn.
+    const isDiscard = action.type === 'discard_resources';
+
     const active = getActivePlayer(room.gameState);
-    if (!isTradeResponse && active.id !== playerId) {
+    if (!isTradeResponse && !isDiscard && active.id !== playerId) {
       throw new Error(`No es tu turno (turno de ${active.name}).`);
     }
 
@@ -395,6 +399,9 @@ export class RoomManager {
           action.offering,
           action.requesting,
         );
+        break;
+      case 'discard_resources':
+        nextState = discardResources(room.gameState, playerId, action.discard);
         break;
       case 'end_turn':
         nextState = endTurn(room.gameState);

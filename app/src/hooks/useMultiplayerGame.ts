@@ -52,6 +52,7 @@ export type MultiplayerGameAction =
       readonly offering: ResourceHand;
       readonly requesting: ResourceHand;
     }
+  | { readonly type: 'discard_resources'; readonly discard: ResourceHand }
   | { readonly type: 'end_turn' };
 
 export interface OnlineRoomPlayer {

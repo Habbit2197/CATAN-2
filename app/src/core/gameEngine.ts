@@ -1,4 +1,5 @@
 import { CAPTAIN_ORDER, CAPTAINS } from './captains.ts';
+import type { CaptainId } from './captains.ts';
 import type {
   Building,
   DiceRoll,
@@ -26,6 +27,10 @@ export const LONGEST_ROAD_MIN_LENGTH = 5;
 export const LONGEST_ROAD_BONUS_VP = 2;
 export const LARGEST_ARMY_MIN_KNIGHTS = 3;
 export const LARGEST_ARMY_BONUS_VP = 2;
+export const MAX_ROADS_PER_PLAYER = 15;
+export const MAX_SETTLEMENTS_PER_PLAYER = 5;
+export const MAX_CITIES_PER_PLAYER = 4;
+export const DISCARD_HAND_LIMIT = 7;
 
 export const ROAD_COST: ResourceCost = { wood: 1, brick: 1 };
 export const SETTLEMENT_COST: ResourceCost = {
@@ -226,6 +231,105 @@ export function getHiddenVictoryPoints(player: PlayerState): number {
 
 export function getEffectiveVictoryPoints(player: PlayerState): number {
   return player.victoryPoints + getHiddenVictoryPoints(player);
+}
+
+export interface PlayerPieceCounts {
+  readonly roads: number;
+  readonly settlements: number;
+  readonly cities: number;
+  readonly roadsLeft: number;
+  readonly settlementsLeft: number;
+  readonly citiesLeft: number;
+}
+
+/** Pieces on the board and remaining in the player's supply (15 roads, 5 ports, 4 citadels). */
+export function getPlayerPieceCounts(
+  state: GameState,
+  playerId: string,
+): PlayerPieceCounts {
+  let roads = 0;
+  for (const ownerId of Object.values(state.roads)) {
+    if (ownerId === playerId) roads++;
+  }
+  let settlements = 0;
+  let cities = 0;
+  for (const building of Object.values(state.buildings)) {
+    if (building.ownerId !== playerId) continue;
+    if (building.type === 'city') cities++;
+    else settlements++;
+  }
+  return {
+    roads,
+    settlements,
+    cities,
+    roadsLeft: Math.max(0, MAX_ROADS_PER_PLAYER - roads),
+    settlementsLeft: Math.max(0, MAX_SETTLEMENTS_PER_PLAYER - settlements),
+    citiesLeft: Math.max(0, MAX_CITIES_PER_PLAYER - cities),
+  };
+}
+
+export interface VictoryPointBreakdown {
+  readonly settlements: number;
+  readonly cities: number;
+  readonly longestRoad: number;
+  readonly largestArmy: number;
+  /** Hidden VP maneuver cards; only known for the viewer (0 for masked rivals). */
+  readonly hiddenCards: number;
+  readonly total: number;
+}
+
+/** Transparent split of a player's victory points by source. */
+export function getVictoryPointBreakdown(
+  state: GameState,
+  playerId: string,
+): VictoryPointBreakdown {
+  const player = state.players.find((p) => p.id === playerId);
+  const pieces = getPlayerPieceCounts(state, playerId);
+  const longestRoad = state.longestRoadOwnerId === playerId ? LONGEST_ROAD_BONUS_VP : 0;
+  const largestArmy = state.largestArmyOwnerId === playerId ? LARGEST_ARMY_BONUS_VP : 0;
+  // Rivals' unplayed cards are masked by filterStateForPlayer, so only known cards count here.
+  const hiddenCards = player ? getHiddenVictoryPoints(player) : 0;
+  const settlements = pieces.settlements;
+  const cities = pieces.cities * 2;
+  return {
+    settlements,
+    cities,
+    longestRoad,
+    largestArmy,
+    hiddenCards,
+    total: settlements + cities + longestRoad + largestArmy + hiddenCards,
+  };
+}
+
+/** Continuous route length per player (for the Gran Ruta Comercial indicator). */
+export function getLongestRoadLengths(state: GameState): Record<string, number> {
+  const lengths: Record<string, number> = {};
+  for (const player of state.players) {
+    lengths[player.id] = computePlayerLongestRoad(
+      state.board,
+      state.roads,
+      state.buildings,
+      player.id,
+    );
+  }
+  return lengths;
+}
+
+export function getPendingDiscards(state: GameState): Readonly<Record<string, number>> {
+  return state.pendingDiscards ?? {};
+}
+
+export function hasPendingDiscards(state: GameState): boolean {
+  return Object.keys(getPendingDiscards(state)).length > 0;
+}
+
+function captainEvent(
+  state: GameState,
+  playerId: string,
+  captainId: CaptainId,
+  message: string,
+): GameState['lastCaptainAbility'] {
+  return { id: state.nextLogId, playerId, captainId, message };
 }
 
 function appendLog(
@@ -653,6 +757,9 @@ export function createGameState(
     roads: {},
     buildings: {},
     pendingStealVictimIds: [],
+    pendingDiscards: {},
+    lastSteal: null,
+    lastCaptainAbility: null,
     activeTradeOffer: null,
     nextTradeId: 1,
     maneuverDeck: createManeuverDeck(rng),
@@ -759,6 +866,9 @@ export function getLegalRoadEdges(
   ) {
     return [];
   }
+  if (getPlayerPieceCounts(state, active.id).roadsLeft === 0) {
+    return [];
+  }
   return state.board.edges
     .filter((edge) =>
       isEdgeConnectedToPlayerNetwork(
@@ -783,6 +893,9 @@ export function getLegalSettlementVertices(
   if (checkAffordability && !canAfford(active.resources, SETTLEMENT_COST)) {
     return [];
   }
+  if (getPlayerPieceCounts(state, active.id).settlementsLeft === 0) {
+    return [];
+  }
   return state.board.vertices
     .filter(
       (vertex) =>
@@ -804,6 +917,9 @@ export function getLegalCityVertices(
   if (checkAffordability && !canAfford(active.resources, cityCost)) {
     return [];
   }
+  if (getPlayerPieceCounts(state, active.id).citiesLeft === 0) {
+    return [];
+  }
   return Object.entries(state.buildings)
     .filter(
       ([, building]) =>
@@ -813,7 +929,11 @@ export function getLegalCityVertices(
 }
 
 export function getLegalRobberHexIds(state: GameState): string[] {
-  if (state.phase !== 'MOVE_ROBBER' || state.pendingStealVictimIds.length > 0) {
+  if (
+    state.phase !== 'MOVE_ROBBER' ||
+    state.pendingStealVictimIds.length > 0 ||
+    hasPendingDiscards(state)
+  ) {
     return [];
   }
   return state.board.hexes
@@ -1040,10 +1160,22 @@ export function rollDice(
       rollId,
       producingHexIds: [],
     };
+    const pendingDiscards: Record<string, number> = {};
+    for (const player of state.players) {
+      const cards = getTotalResourceCards(player.resources);
+      if (cards > DISCARD_HAND_LIMIT) {
+        pendingDiscards[player.id] = Math.floor(cards / 2);
+      }
+    }
+    const discardNames = state.players
+      .filter((p) => pendingDiscards[p.id] !== undefined)
+      .map((p) => `${p.name} (${pendingDiscards[p.id]})`);
     const logUpdate = appendLog(
       state,
       active,
-      `Tiró 7 (${die1} + ${die2}). Debe mover el corsario.`,
+      discardNames.length > 0
+        ? `Tiró 7 (${die1} + ${die2}). Deben descartar: ${discardNames.join(', ')}. Luego se mueve el corsario.`
+        : `Tiró 7 (${die1} + ${die2}). Debe mover el corsario.`,
       'MOVE_ROBBER',
     );
     return {
@@ -1053,6 +1185,7 @@ export function rollDice(
       totalRolls: rollId,
       lastRoll: roll,
       pendingStealVictimIds: [],
+      pendingDiscards,
       ...logUpdate,
     };
   }
@@ -1131,6 +1264,63 @@ export function rollDice(
     phase: 'MAIN_ACTION',
     totalRolls: rollId,
     lastRoll: roll,
+    ...logUpdate,
+  };
+}
+
+/**
+ * Discards exactly half (rounded down) of a hand after a 7. Any player listed in
+ * pendingDiscards may act, not only the active one.
+ */
+export function discardResources(
+  state: GameState,
+  playerId: string,
+  discard: ResourceHand,
+): GameState {
+  if (state.phase !== 'MOVE_ROBBER') {
+    throw new Error('Solo se descarta tras sacar un 7.');
+  }
+  const pending = getPendingDiscards(state);
+  const owed = pending[playerId];
+  if (owed === undefined) {
+    throw new Error('No tienes ningún descarte pendiente.');
+  }
+  for (const res of RESOURCE_TYPES) {
+    if (!Number.isInteger(discard[res]) || discard[res] < 0) {
+      throw new Error('Cantidad de descarte inválida.');
+    }
+  }
+  if (getTotalResourceCards(discard) !== owed) {
+    throw new Error(`Debes descartar exactamente ${owed} carta(s).`);
+  }
+  const player = state.players.find((p) => p.id === playerId);
+  if (!player) {
+    throw new Error('Jugador no encontrado.');
+  }
+  if (!canAfford(player.resources, discard)) {
+    throw new Error('No tienes esas cartas para descartar.');
+  }
+
+  const nextPlayers = updatePlayer(state.players, playerId, (p) => ({
+    ...p,
+    resources: subtractCost(p.resources, discard),
+  }));
+  const nextPending: Record<string, number> = { ...pending };
+  delete nextPending[playerId];
+
+  const remaining = Object.keys(nextPending).length;
+  const logUpdate = appendLog(
+    state,
+    player,
+    remaining > 0
+      ? `Descartó ${owed} carta(s) por el 7.`
+      : `Descartó ${owed} carta(s). El corsario puede zarpar.`,
+  );
+
+  return {
+    ...state,
+    players: nextPlayers,
+    pendingDiscards: nextPending,
     ...logUpdate,
   };
 }
@@ -1217,6 +1407,21 @@ function executeSteal(
     phase: nextPhase,
     returnPhaseAfterRobber: 'MAIN_ACTION',
     pendingStealVictimIds: [],
+    lastSteal: {
+      id: state.nextLogId,
+      thiefId: active.id,
+      victimId: victim.id,
+      resource: stolenResource,
+    },
+    lastCaptainAbility:
+      chosenResource !== undefined
+        ? captainEvent(
+            state,
+            active.id,
+            'lookout',
+            `Robo dirigido: 1 ${RESOURCE_LABELS[stolenResource]}`,
+          )
+        : state.lastCaptainAbility,
     ...logUpdate,
   };
 }
@@ -1230,6 +1435,9 @@ export function moveRobber(
 ): GameState {
   if (state.phase !== 'MOVE_ROBBER') {
     throw new Error('El corsario solo puede moverse en la fase MOVE_ROBBER.');
+  }
+  if (hasPendingDiscards(state)) {
+    throw new Error('Esperando a que los jugadores con más de 7 cartas descarten.');
   }
   if (state.pendingStealVictimIds.length > 0) {
     throw new Error('Primero elige a qué rival robar.');
@@ -1324,6 +1532,9 @@ export function buildRoad(
     throw new Error('Solo puedes construir rutas en MAIN_ACTION.');
   }
   const active = getActivePlayer(state);
+  if (getPlayerPieceCounts(state, active.id).roadsLeft === 0) {
+    throw new Error(`Ya usaste tus ${MAX_ROADS_PER_PLAYER} rutas.`);
+  }
   const isFree = state.freeRoadsRemaining > 0;
   const usesCartographerDiscount =
     !isFree &&
@@ -1387,6 +1598,9 @@ export function buildRoad(
     players: nextPlayers,
     roads: { ...state.roads, [edgeId]: active.id },
     freeRoadsRemaining: isFree ? Math.max(0, state.freeRoadsRemaining - 1) : 0,
+    lastCaptainAbility: usesCartographerDiscount
+      ? captainEvent(state, active.id, 'cartographer', 'Ruta con descuento (-1 recurso)')
+      : state.lastCaptainAbility,
     ...logUpdate,
   };
 
@@ -1405,6 +1619,9 @@ export function buildSettlement(state: GameState, vertexId: string): GameState {
   const active = getActivePlayer(state);
   if (!canAfford(active.resources, SETTLEMENT_COST)) {
     throw new Error('Recursos insuficientes para fundar un puerto.');
+  }
+  if (getPlayerPieceCounts(state, active.id).settlementsLeft === 0) {
+    throw new Error(`Ya tienes ${MAX_SETTLEMENTS_PER_PLAYER} puertos en el tablero; amplía uno a Ciudadela.`);
   }
   if (!checkDistanceRule(state.board, state.buildings, vertexId)) {
     throw new Error('El vértice debe estar libre y respetar la distancia mínima.');
@@ -1451,6 +1668,9 @@ export function buildCity(state: GameState, vertexId: string): GameState {
   if (!canAfford(active.resources, effectiveCost)) {
     throw new Error('Recursos insuficientes para erigir una ciudadela.');
   }
+  if (getPlayerPieceCounts(state, active.id).citiesLeft === 0) {
+    throw new Error(`Ya erigiste tus ${MAX_CITIES_PER_PLAYER} ciudadelas.`);
+  }
   const existing = state.buildings[vertexId];
   if (!existing || existing.ownerId !== active.id || existing.type !== 'settlement') {
     throw new Error('Solo puedes ampliar uno de tus propios puertos.');
@@ -1482,6 +1702,9 @@ export function buildCity(state: GameState, vertexId: string): GameState {
       ...state.buildings,
       [vertexId]: { ownerId: active.id, type: 'city' },
     },
+    lastCaptainAbility: usesForgerDiscount
+      ? captainEvent(state, active.id, 'forger', 'Ciudadela con -1 Obsidiana')
+      : state.lastCaptainAbility,
     ...logUpdate,
   });
 }
@@ -1600,7 +1823,11 @@ export function playManeuverCard(
       maneuverPlayedThisTurn: true,
     };
     const legalCount = getLegalRoadEdges(tempState, false).length;
-    const freeSlots = Math.min(2, legalCount);
+    const freeSlots = Math.min(
+      2,
+      legalCount,
+      getPlayerPieceCounts(tempState, active.id).roadsLeft,
+    );
     const logUpdate = appendLog(
       tempState,
       active,
@@ -1729,10 +1956,20 @@ export function tradeWithBank(
     active,
     `Intercambió ${ratio} ${RESOURCE_LABELS[giveResource]} por 1 ${RESOURCE_LABELS[receiveResource]} (${ratio}:1).`,
   );
+  const hasGenericPort = state.board.ports.some(
+    (port) =>
+      port.ratio === 3 &&
+      port.vertexIds.some((vId) => state.buildings[vId]?.ownerId === active.id),
+  );
+  const usedMerchantRate =
+    active.captainId === 'merchant' && ratio === 3 && !hasGenericPort;
 
   return {
     ...state,
     players: nextPlayers,
+    lastCaptainAbility: usedMerchantRate
+      ? captainEvent(state, active.id, 'merchant', 'Cambio 3:1 del Mercader')
+      : state.lastCaptainAbility,
     ...logUpdate,
   };
 }
@@ -2098,6 +2335,7 @@ export function endTurn(state: GameState): GameState {
     maneuverPlayedThisTurn: false,
     freeRoadsRemaining: 0,
     returnPhaseAfterRobber: 'MAIN_ACTION',
+    pendingDiscards: {},
     ...logUpdate,
   };
 }
@@ -2164,9 +2402,17 @@ export function filterStateForPlayer(
     };
   });
 
+  const lastSteal =
+    state.lastSteal &&
+    state.lastSteal.thiefId !== viewerPlayerId &&
+    state.lastSteal.victimId !== viewerPlayerId
+      ? { ...state.lastSteal, resource: null }
+      : (state.lastSteal ?? null);
+
   return {
     ...state,
     robberInspectableResources,
+    lastSteal,
     maneuverDeck: maskedDeck,
     players: filteredPlayers,
   };

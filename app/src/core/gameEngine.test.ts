@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  decideBotDiscard,
   decideBotTradeResponse,
+  getNextPendingBotDiscarder,
+  respondBotDiscard,
   respondBotToTradeOffer,
   runBotTurn,
   stepBot,
@@ -16,6 +19,7 @@ import {
   createEmptyHand,
   createGameState,
   DEFAULT_PLAYER_PRESETS,
+  discardResources,
   endTurn,
   filterStateForPlayer,
   getActivePlayer,
@@ -26,8 +30,13 @@ import {
   getLegalSetupRoadEdges,
   getLegalSetupSettlementVertices,
   getPlayableManeuverCards,
+  getPlayerPieceCounts,
   getPlayerTradeRatio,
   getTotalResourceCards,
+  getVictoryPointBreakdown,
+  MAX_CITIES_PER_PLAYER,
+  MAX_ROADS_PER_PLAYER,
+  MAX_SETTLEMENTS_PER_PLAYER,
   MANEUVER_COST,
   MANEUVER_DECK_COUNTS,
   moveRobber,
@@ -810,5 +819,141 @@ describe('gameEngine core & advanced rules', () => {
     expect(state.players[0].resources.wood).toBe(0);
     expect(state.players[1].resources.wood).toBe(1);
     expect(state.players[1].resources.brick).toBe(1);
+  });
+
+  it('forces half-hand discards after a 7 before the corsair can move', () => {
+    const board = generateBoard(createSeededRng(15));
+    let state = createGameState(board, DEFAULT_PLAYER_PRESETS.slice(0, 3));
+    state = completeSetup(state);
+    state = {
+      ...state,
+      players: state.players.map((p) =>
+        p.id === 'p2'
+          ? { ...p, resources: { wood: 3, brick: 2, sheep: 2, wheat: 1, ore: 1 } }
+          : p.id === 'p3'
+            ? { ...p, resources: { wood: 2, brick: 2, sheep: 2, wheat: 1, ore: 0 } }
+            : p,
+      ),
+    };
+
+    const sevenRolls = [(3 - 0.5) / 6, (4 - 0.5) / 6];
+    let idx = 0;
+    state = rollDice(state, () => sevenRolls[idx++]);
+    expect(state.phase).toBe('MOVE_ROBBER');
+    // 9 cards -> discard 4; exactly 7 cards -> safe
+    expect(state.pendingDiscards).toEqual({ p2: 4 });
+    expect(getLegalRobberHexIds(state)).toEqual([]);
+    const target = state.board.hexes.find((h) => h.id !== state.board.robberHexId)!;
+    expect(() => moveRobber(state, target.id)).toThrow();
+
+    expect(() =>
+      discardResources(state, 'p2', { ...createEmptyHand(), wood: 3 }),
+    ).toThrow();
+    expect(() =>
+      discardResources(state, 'p3', { ...createEmptyHand(), wood: 4 }),
+    ).toThrow();
+    expect(() =>
+      discardResources(state, 'p2', { ...createEmptyHand(), ore: 4 }),
+    ).toThrow();
+
+    state = discardResources(state, 'p2', { ...createEmptyHand(), wood: 3, ore: 1 });
+    expect(getTotalResourceCards(state.players[1].resources)).toBe(5);
+    expect(state.pendingDiscards).toEqual({});
+    expect(getLegalRobberHexIds(state).length).toBeGreaterThan(0);
+    state = moveRobber(state, target.id);
+    expect(state.board.robberHexId).toBe(target.id);
+  });
+
+  it('lets bots discard sensibly and hides stolen resources from bystanders', () => {
+    const board = generateBoard(createSeededRng(15));
+    let state = createGameState(
+      board,
+      DEFAULT_PLAYER_PRESETS.slice(0, 3).map((p, i) => ({ ...p, isBot: i > 0 })),
+    );
+    state = completeSetup(state);
+    state = {
+      ...state,
+      players: state.players.map((p) =>
+        p.id === 'p2'
+          ? { ...p, resources: { wood: 6, brick: 1, sheep: 1, wheat: 1, ore: 1 } }
+          : p,
+      ),
+    };
+    const sevenRolls = [(3 - 0.5) / 6, (4 - 0.5) / 6];
+    let idx = 0;
+    state = rollDice(state, () => sevenRolls[idx++]);
+    expect(getNextPendingBotDiscarder(state)?.id).toBe('p2');
+    const discard = decideBotDiscard(state, 'p2');
+    expect(getTotalResourceCards(discard)).toBe(5);
+    // Sheds its wood surplus before goal resources
+    expect(discard.wood).toBeGreaterThanOrEqual(4);
+    state = respondBotDiscard(state, 'p2');
+    expect(getNextPendingBotDiscarder(state)).toBeNull();
+
+    // Place the corsair on a p2 building and steal
+    const p2Vertex = Object.entries(state.buildings).find(([, b]) => b.ownerId === 'p2')![0];
+    const hex = state.board.verticesById[p2Vertex].adjacentHexIds
+      .map((id) => state.board.hexesById[id])
+      .find((h) => h.id !== state.board.robberHexId)!;
+    state = moveRobber(state, hex.id, 'p2', () => 0);
+    expect(state.lastSteal?.thiefId).toBe('p1');
+    expect(state.lastSteal?.victimId).toBe('p2');
+    expect(filterStateForPlayer(state, 'p3').lastSteal?.resource).toBeNull();
+    expect(filterStateForPlayer(state, 'p2').lastSteal?.resource).not.toBeNull();
+  });
+
+  it('enforces the physical piece supply (15 routes, 5 ports, 4 citadels) and VP breakdown', () => {
+    const board = generateBoard(createSeededRng(23));
+    let state = createGameState(board, DEFAULT_PLAYER_PRESETS.slice(0, 3), 30);
+    state = completeSetup(state);
+    state = rollDice(state, () => (2 - 0.5) / 6);
+    expect(state.phase).toBe('MAIN_ACTION');
+
+    const rich = { wood: 20, brick: 20, sheep: 20, wheat: 20, ore: 20 };
+    const withHand = (s: GameState): GameState => ({
+      ...s,
+      players: s.players.map((p, i) => (i === 0 ? { ...p, resources: rich } : p)),
+    });
+
+    // Fill the road supply
+    let guard = 0;
+    while (getPlayerPieceCounts(state, 'p1').roadsLeft > 0 && guard++ < 40) {
+      state = withHand(state);
+      const edges = getLegalRoadEdges(state);
+      if (edges.length === 0) break;
+      state = buildRoad(state, edges[0]);
+    }
+    expect(getPlayerPieceCounts(state, 'p1').roads).toBe(MAX_ROADS_PER_PLAYER);
+    state = withHand(state);
+    expect(getLegalRoadEdges(state)).toEqual([]);
+
+    // Fill the port supply
+    guard = 0;
+    while (getPlayerPieceCounts(state, 'p1').settlementsLeft > 0 && guard++ < 10) {
+      state = withHand(state);
+      const verts = getLegalSettlementVertices(state);
+      if (verts.length === 0) break;
+      state = buildSettlement(state, verts[0]);
+    }
+    expect(getPlayerPieceCounts(state, 'p1').settlements).toBe(MAX_SETTLEMENTS_PER_PLAYER);
+    state = withHand(state);
+    expect(getLegalSettlementVertices(state)).toEqual([]);
+    expect(() => buildSettlement(state, state.board.vertices[0].id)).toThrow();
+
+    // Upgrade up to 4 citadels, then the 5th upgrade is refused
+    guard = 0;
+    while (getPlayerPieceCounts(state, 'p1').citiesLeft > 0 && guard++ < 10) {
+      state = withHand(state);
+      const cities = getLegalCityVertices(state);
+      if (cities.length === 0) break;
+      state = buildCity(state, cities[0]);
+    }
+    expect(getPlayerPieceCounts(state, 'p1').cities).toBe(MAX_CITIES_PER_PLAYER);
+    state = withHand(state);
+    expect(getLegalCityVertices(state)).toEqual([]);
+
+    const breakdown = getVictoryPointBreakdown(state, 'p1');
+    expect(breakdown.total).toBe(state.players[0].victoryPoints);
+    expect(breakdown.cities).toBe(getPlayerPieceCounts(state, 'p1').cities * 2);
   });
 });

@@ -7,7 +7,9 @@ import {
   canAfford,
   counterPlayerTrade,
   createEmptyHand,
+  discardResources,
   endTurn,
+  getPendingDiscards,
   getActivePlayer,
   getEffectiveCityCost,
   getLegalCityVertices,
@@ -20,6 +22,8 @@ import {
   getPlayerTradeRatio,
   getRobberStealVictims,
   getTotalResourceCards,
+  hasPendingDiscards,
+  LARGEST_ARMY_MIN_KNIGHTS,
   MANEUVER_COST,
   moveRobber,
   placeSetupRoad,
@@ -64,6 +68,7 @@ export type BotAction =
       readonly receiveResource: ResourceType;
     }
   | { readonly type: 'redeem_tide'; readonly receiveResource: ResourceType }
+  | { readonly type: 'discard_resources'; readonly discard: ResourceHand }
   | { readonly type: 'end_turn' };
 
 const RESOURCE_ORDER: readonly ResourceType[] = [
@@ -74,31 +79,119 @@ const RESOURCE_ORDER: readonly ResourceType[] = [
   'ore',
 ];
 
-function scoreVertex(state: GameState, vertexId: string): number {
+/** Relative worth of each resource across a whole game (roads/ports early, cities late). */
+const RESOURCE_BASE_VALUE: Readonly<Record<ResourceType, number>> = {
+  wood: 1.1,
+  brick: 1.1,
+  sheep: 0.9,
+  wheat: 1.08,
+  ore: 1.02,
+};
+
+/** Expected production (sum of pips) per resource for a player, ignoring the corsair hex. */
+function getProductionProfile(
+  state: GameState,
+  playerId: string,
+): Record<ResourceType, number> {
+  const profile: Record<ResourceType, number> = {
+    wood: 0,
+    brick: 0,
+    sheep: 0,
+    wheat: 0,
+    ore: 0,
+  };
+  for (const [vertexId, building] of Object.entries(state.buildings)) {
+    if (building.ownerId !== playerId) continue;
+    const vertex = state.board.verticesById[vertexId];
+    if (!vertex) continue;
+    for (const hexId of vertex.adjacentHexIds) {
+      const hex = state.board.hexesById[hexId];
+      if (!hex || hex.terrain === 'desert' || hex.id === state.board.robberHexId) continue;
+      profile[hex.terrain] +=
+        getProbabilityPips(hex.numberToken) * (building.type === 'city' ? 2 : 1);
+    }
+  }
+  return profile;
+}
+
+function getOwnedNumberTokens(state: GameState, playerId: string): Map<number, number> {
+  const counts = new Map<number, number>();
+  for (const [vertexId, building] of Object.entries(state.buildings)) {
+    if (building.ownerId !== playerId) continue;
+    const vertex = state.board.verticesById[vertexId];
+    if (!vertex) continue;
+    for (const hexId of vertex.adjacentHexIds) {
+      const token = state.board.hexesById[hexId]?.numberToken;
+      if (token != null) counts.set(token, (counts.get(token) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
+
+/**
+ * Scores a vertex for a specific player: raw pips weighted by resource value, plus
+ * bonuses for new resource types, new dice numbers and ports matching its production.
+ */
+function scoreVertex(state: GameState, vertexId: string, playerId?: string): number {
   const vertex = state.board.verticesById[vertexId];
   if (!vertex) {
     return -Infinity;
   }
 
+  const profile = playerId ? getProductionProfile(state, playerId) : null;
+  const ownedNumbers = playerId ? getOwnedNumberTokens(state, playerId) : new Map<number, number>();
+
   let score = 0;
-  const distinctTerrains = new Set<string>();
+  const distinctTerrains = new Set<ResourceType>();
+  const localNumbers = new Set<number>();
 
   for (const hexId of vertex.adjacentHexIds) {
     const hex = state.board.hexesById[hexId];
     if (!hex) {
       continue;
     }
-    score += getProbabilityPips(hex.numberToken);
-    if (hex.terrain !== 'desert') {
-      distinctTerrains.add(hex.terrain);
+    if (hex.terrain === 'desert') {
+      score -= 0.8;
+      continue;
+    }
+    const pips = getProbabilityPips(hex.numberToken);
+    const blocked = hex.id === state.board.robberHexId ? 0.35 : 1;
+    score += pips * RESOURCE_BASE_VALUE[hex.terrain] * blocked;
+    distinctTerrains.add(hex.terrain);
+
+    if (hex.numberToken !== null) {
+      // Spread risk across dice numbers instead of stacking the same one.
+      if (localNumbers.has(hex.numberToken)) score -= 1.1;
+      score -= (ownedNumbers.get(hex.numberToken) ?? 0) * 0.7;
+      localNumbers.add(hex.numberToken);
+    }
+    // New resource types are worth more than doubling up existing ones.
+    if (profile && profile[hex.terrain] === 0) {
+      score += 2.2;
     }
   }
 
-  score += distinctTerrains.size * 1.6;
+  score += distinctTerrains.size * 1.4;
+
+  // Early game needs wood + brick to expand; reward completing that pair.
+  if (profile && profile.wood + profile.brick === 0 && (distinctTerrains.has('wood') || distinctTerrains.has('brick'))) {
+    score += 1.5;
+  }
 
   for (const port of state.board.ports) {
-    if (port.vertexIds.includes(vertexId)) {
-      score += port.ratio === 2 ? 2.2 : 1.5;
+    if (!port.vertexIds.includes(vertexId)) continue;
+    if (port.ratio === 2 && port.resource) {
+      const localPips = vertex.adjacentHexIds.reduce((sum, hId) => {
+        const hex = state.board.hexesById[hId];
+        return hex && hex.terrain === port.resource
+          ? sum + getProbabilityPips(hex.numberToken)
+          : sum;
+      }, 0);
+      const ownPips = (profile ? profile[port.resource] : 0) + localPips;
+      // A 2:1 port only pays off when we actually produce that resource.
+      score += ownPips >= 4 ? 2.6 + ownPips * 0.25 : 0.6;
+    } else {
+      score += 1.4;
     }
   }
 
@@ -124,7 +217,7 @@ function scoreRoadEdge(state: GameState, edgeId: string, botId: string): number 
       !building && v.adjacentVertexIds.every((adj) => !state.buildings[adj]);
     best = Math.max(
       best,
-      scoreVertex(state, vId) + (canEverSettleHere ? 4 : 0),
+      scoreVertex(state, vId, botId) + (canEverSettleHere ? 4 : 0),
     );
   }
   return best;
@@ -207,6 +300,119 @@ function isRobberBlockingPlayer(state: GameState, playerId: string): boolean {
   );
 }
 
+/** Public victory points (what a human at the table could see). */
+function getPublicVp(player: PlayerState): number {
+  return player.victoryPoints;
+}
+
+/** Threat weight of a rival: the leader is the main target of the corsair. */
+function getThreatWeight(state: GameState, playerId: string, selfId: string): number {
+  const rivals = state.players.filter((p) => p.id !== selfId);
+  const maxVp = Math.max(0, ...rivals.map(getPublicVp));
+  const player = state.players.find((p) => p.id === playerId);
+  if (!player) return 0;
+  const vp = getPublicVp(player);
+  let weight = 1 + vp * 0.45;
+  if (vp === maxVp && vp > 0) weight *= 1.7;
+  if (vp >= state.victoryTarget - 2) weight *= 1.5;
+  return weight;
+}
+
+function scoreRobberHex(state: GameState, hexId: string, selfId: string): number {
+  const hex = state.board.hexesById[hexId];
+  if (!hex) return -Infinity;
+  const pips = getProbabilityPips(hex.numberToken);
+  let touchesSelf = false;
+  let damage = 0;
+  for (const vId of hex.vertexIds) {
+    const building = state.buildings[vId];
+    if (!building) continue;
+    if (building.ownerId === selfId) {
+      touchesSelf = true;
+      continue;
+    }
+    damage +=
+      (building.type === 'city' ? 2 : 1) * getThreatWeight(state, building.ownerId, selfId);
+  }
+  const victims = getRobberStealVictims(state, hexId);
+  const stealValue = victims.reduce(
+    (best, vId) => Math.max(best, getThreatWeight(state, vId, selfId)),
+    0,
+  );
+  return damage * (pips + 0.5) + stealValue * 2.5 - (touchesSelf ? 250 : 0);
+}
+
+function pickStealVictim(state: GameState, victimIds: readonly string[], selfId: string): string {
+  return [...victimIds].sort((aId, bId) => {
+    const threat = getThreatWeight(state, bId, selfId) - getThreatWeight(state, aId, selfId);
+    if (Math.abs(threat) > 0.01) return threat;
+    const pA = state.players.find((p) => p.id === aId);
+    const pB = state.players.find((p) => p.id === bId);
+    const cardsA = pA ? (pA.publicResourceCount ?? getTotalResourceCards(pA.resources)) : 0;
+    const cardsB = pB ? (pB.publicResourceCount ?? getTotalResourceCards(pB.resources)) : 0;
+    return cardsB - cardsA;
+  })[0];
+}
+
+/**
+ * Chooses which cards a bot discards after a 7: protects the resources of its
+ * current build goal and sheds its largest surplus piles first.
+ */
+export function decideBotDiscard(state: GameState, botId: string): ResourceHand {
+  const bot = state.players.find((p) => p.id === botId);
+  const owed = getPendingDiscards(state)[botId] ?? 0;
+  const discard: Record<ResourceType, number> = { ...createEmptyHand() };
+  if (!bot || owed <= 0) {
+    return discard;
+  }
+  const goal = getPrimaryGoalForPlayer(state, bot);
+  const remaining: Record<ResourceType, number> = { ...bot.resources };
+  for (let i = 0; i < owed; i++) {
+    const pick = [...RESOURCE_ORDER]
+      .filter((res) => remaining[res] > 0)
+      .sort((a, b) => {
+        const surplusA = remaining[a] - (goal[a] ?? 0);
+        const surplusB = remaining[b] - (goal[b] ?? 0);
+        if (surplusA !== surplusB) return surplusB - surplusA;
+        return RESOURCE_BASE_VALUE[a] - RESOURCE_BASE_VALUE[b];
+      })[0];
+    if (!pick) break;
+    remaining[pick] -= 1;
+    discard[pick] += 1;
+  }
+  return discard;
+}
+
+export function getNextPendingBotDiscarder(state: GameState): PlayerState | null {
+  if (state.phase !== 'MOVE_ROBBER') return null;
+  const pending = getPendingDiscards(state);
+  return state.players.find((p) => p.isBot && pending[p.id] !== undefined) ?? null;
+}
+
+export function respondBotDiscard(state: GameState, botId: string): GameState {
+  return discardResources(state, botId, decideBotDiscard(state, botId));
+}
+
+/** Turns surplus cards into a needed one when the hand is exposed to a 7. */
+function chooseHandSafetyTrade(
+  state: GameState,
+): { readonly give: ResourceType; readonly receive: ResourceType } | null {
+  const active = getActivePlayer(state);
+  if (getTotalResourceCards(active.resources) <= 7) return null;
+  const receive = chooseNeededResource(state);
+  const goal = getPrimaryGoalForPlayer(state, active);
+  for (const give of [...RESOURCE_ORDER].sort(
+    (a, b) => active.resources[b] - active.resources[a],
+  )) {
+    if (give === receive) continue;
+    const ratio = getPlayerTradeRatio(state, active.id, give);
+    if (active.resources[give] - ratio >= (goal[give] ?? 0)) {
+      return { give, receive };
+    }
+  }
+  return null;
+}
+
 /**
  * Pure decision function for an AI bot player based on the current GameState.
  */
@@ -224,7 +430,7 @@ export function decideBotAction(state: GameState): BotAction | null {
         return null;
       }
       const bestVertex = [...legal].sort(
-        (a, b) => scoreVertex(state, b) - scoreVertex(state, a),
+        (a, b) => scoreVertex(state, b, active.id) - scoreVertex(state, a, active.id),
       )[0];
       return { type: 'place_setup_settlement', vertexId: bestVertex };
     }
@@ -249,25 +455,24 @@ export function decideBotAction(state: GameState): BotAction | null {
   }
 
   if (state.phase === 'MOVE_ROBBER') {
+    if (hasPendingDiscards(state)) {
+      // The active bot discards its own share; otherwise wait for the others.
+      if (getPendingDiscards(state)[active.id] !== undefined) {
+        return { type: 'discard_resources', discard: decideBotDiscard(state, active.id) };
+      }
+      return null;
+    }
+
     if (state.pendingStealVictimIds.length > 0) {
-      const sortedVictims = [...state.pendingStealVictimIds].sort((aId, bId) => {
-        const pA = state.players.find((p) => p.id === aId);
-        const pB = state.players.find((p) => p.id === bId);
-        const vpDiff = (pB?.victoryPoints ?? 0) - (pA?.victoryPoints ?? 0);
-        if (vpDiff !== 0) {
-          return vpDiff;
-        }
-        return (
-          (pB ? getTotalResourceCards(pB.resources) : 0) -
-          (pA ? getTotalResourceCards(pA.resources) : 0)
-        );
-      });
-      const victimId = sortedVictims[0];
+      const victimId = pickStealVictim(state, state.pendingStealVictimIds, active.id);
       if (active.captainId === 'lookout') {
         const victim = state.players.find((p) => p.id === victimId);
-        const available = victim
-          ? RESOURCE_ORDER.filter((r) => victim.resources[r] > 0)
-          : [];
+        const inspectable = state.robberInspectableResources?.[victimId];
+        const available = inspectable
+          ? [...inspectable]
+          : victim
+            ? RESOURCE_ORDER.filter((r) => victim.resources[r] > 0)
+            : [];
         const preferred = chooseNeededResource(state);
         const chosenResource = available.includes(preferred)
           ? preferred
@@ -281,33 +486,10 @@ export function decideBotAction(state: GameState): BotAction | null {
     if (legalHexes.length === 0) {
       return null;
     }
-    const scoredHexes = [...legalHexes].sort((aId, bId) => {
-      const scoreHex = (hId: string): number => {
-        const hex = state.board.hexesById[hId];
-        if (!hex) return -Infinity;
-        let touchesSelf = false;
-        let rivalScore = 0;
-        for (const vId of hex.vertexIds) {
-          const building = state.buildings[vId];
-          if (!building) continue;
-          if (building.ownerId === active.id) {
-            touchesSelf = true;
-          } else {
-            const rival = state.players.find((p) => p.id === building.ownerId);
-            rivalScore +=
-              (building.type === 'city' ? 2 : 1) *
-              (1 + (rival?.victoryPoints ?? 0));
-          }
-        }
-        const victims = getRobberStealVictims(state, hId).length;
-        return (
-          (rivalScore + victims * 3) * (getProbabilityPips(hex.numberToken) + 1) -
-          (touchesSelf ? 200 : 0)
-        );
-      };
-      return scoreHex(bId) - scoreHex(aId);
-    });
-    return { type: 'move_robber', hexId: scoredHexes[0] };
+    const bestHex = [...legalHexes].sort(
+      (aId, bId) => scoreRobberHex(state, bId, active.id) - scoreRobberHex(state, aId, active.id),
+    )[0];
+    return { type: 'move_robber', hexId: bestHex };
   }
 
   // MAIN_ACTION
@@ -332,7 +514,7 @@ export function decideBotAction(state: GameState): BotAction | null {
   const legalSettlements = getLegalSettlementVertices(state);
   if (legalSettlements.length > 0) {
     const bestSettlement = [...legalSettlements].sort(
-      (a, b) => scoreVertex(state, b) - scoreVertex(state, a),
+      (a, b) => scoreVertex(state, b, active.id) - scoreVertex(state, a, active.id),
     )[0];
     return { type: 'build_settlement', vertexId: bestSettlement };
   }
@@ -370,9 +552,15 @@ export function decideBotAction(state: GameState): BotAction | null {
     }
 
     const knight = playableCards.find((c) => c.type === 'knight');
+    const wouldTakeArmy =
+      state.largestArmyOwnerId !== active.id &&
+      active.knightsPlayed + 1 >= LARGEST_ARMY_MIN_KNIGHTS &&
+      active.knightsPlayed + 1 > state.largestArmySize;
     if (
       knight &&
-      (isRobberBlockingPlayer(state, active.id) || active.knightsPlayed >= 2)
+      (isRobberBlockingPlayer(state, active.id) ||
+        wouldTakeArmy ||
+        active.knightsPlayed >= 2)
     ) {
       return { type: 'play_maneuver', cardId: knight.id };
     }
@@ -393,6 +581,16 @@ export function decideBotAction(state: GameState): BotAction | null {
       type: 'trade_bank',
       giveResource: smartTrade.give,
       receiveResource: smartTrade.receive,
+    };
+  }
+
+  // Avoid sitting on a big hand that a 7 would cut in half
+  const safetyTrade = chooseHandSafetyTrade(state);
+  if (safetyTrade) {
+    return {
+      type: 'trade_bank',
+      giveResource: safetyTrade.give,
+      receiveResource: safetyTrade.receive,
     };
   }
 
@@ -454,6 +652,8 @@ export function executeBotAction(
       return tradeWithBank(state, action.giveResource, action.receiveResource);
     case 'redeem_tide':
       return redeemTideTokens(state, action.receiveResource);
+    case 'discard_resources':
+      return discardResources(state, getActivePlayer(state).id, action.discard);
     case 'end_turn':
       return endTurn(state);
   }
@@ -557,14 +757,33 @@ export function decideBotTradeResponse(
   const missingBefore = countMissingForCost(bot.resources, goal);
   const missingAfter = countMissingForCost(afterHand, goal);
 
-  // Accept immediately if it completes or advances the build goal favorably
-  if (missingAfter === 0 && missingBefore > 0) {
+  // Never feed a rival who is about to win.
+  const proposer = state.players.find((p) => p.id === offer.fromPlayerId);
+  const proposerVp = proposer ? getPublicVp(proposer) : 0;
+  if (proposerVp >= state.victoryTarget - 2 && missingAfter > 0) {
+    return { type: 'reject' };
+  }
+
+  // Value each card by how much this bot needs it right now.
+  const cardValue = (res: ResourceType, hand: ResourceHand): number => {
+    const need = (goal[res] ?? 0) - hand[res];
+    const surplus = hand[res] - Math.max(goal[res] ?? 0, 2);
+    return RESOURCE_BASE_VALUE[res] + (need > 0 ? 1.4 : 0) - (surplus > 0 ? 0.45 : 0);
+  };
+  let gain = 0;
+  let loss = 0;
+  for (const res of RESOURCE_ORDER) {
+    gain += offer.offering[res] * cardValue(res, bot.resources);
+    loss += offer.requesting[res] * cardValue(res, afterHand);
+  }
+  // Less generous with the leader.
+  const leaderPenalty = proposer ? (getThreatWeight(state, proposer.id, bot.id) - 1) * 0.15 : 0;
+
+  // Accept immediately if it completes the build goal
+  if (missingAfter === 0 && missingBefore > 0 && totalOffered >= totalRequested - 1) {
     return { type: 'accept' };
   }
-  if (missingAfter < missingBefore && totalOffered >= totalRequested) {
-    return { type: 'accept' };
-  }
-  if (totalOffered > totalRequested && missingAfter <= missingBefore) {
+  if (missingAfter <= missingBefore && gain >= loss + 0.2 + leaderPenalty) {
     return { type: 'accept' };
   }
 

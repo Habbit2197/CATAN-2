@@ -166,6 +166,23 @@ export interface DiceRoll {
   readonly producingHexIds: readonly string[];
 }
 
+/** Public record of the latest corsair robbery, used by clients to animate the steal. */
+export interface StealEvent {
+  readonly id: number;
+  readonly thiefId: string;
+  readonly victimId: string;
+  /** Masked to null for viewers other than the thief and the victim. */
+  readonly resource: ResourceType | null;
+}
+
+/** Public record of the latest captain ability trigger, used for visual feedback. */
+export interface CaptainAbilityEvent {
+  readonly id: number;
+  readonly playerId: string;
+  readonly captainId: CaptainId;
+  readonly message: string;
+}
+
 export interface TurnLogEntry {
   readonly id: number;
   readonly turn: number;
@@ -191,6 +208,13 @@ export interface GameState {
   readonly roads: Readonly<Record<string, string>>;
   readonly buildings: Readonly<Record<string, Building>>;
   readonly pendingStealVictimIds: readonly string[];
+  /**
+   * After a 7, players holding more than 7 cards owe a discard (playerId -> cards owed).
+   * The corsair cannot move until this map is empty. Optional for backwards compatibility.
+   */
+  readonly pendingDiscards?: Readonly<Record<string, number>>;
+  readonly lastSteal?: StealEvent | null;
+  readonly lastCaptainAbility?: CaptainAbilityEvent | null;
   /** Exposed only to El Vigía during targeted robbery, masked otherwise. */
   readonly robberInspectableResources?: Readonly<Record<string, readonly ResourceType[]>>;
   readonly activeTradeOffer: TradeOffer | null;
