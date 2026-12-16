@@ -1,8 +1,10 @@
-import { CAPTAINS, STARTER_CAPTAINS } from '../core/captains.ts';
+import { STARTER_CAPTAINS } from '../core/captains.ts';
 import type { CaptainId } from '../core/captains.ts';
 import { isMatchWinner } from '../core/gameEngine.ts';
 import { areAllies } from '../core/teams.ts';
 import type { GameState } from '../core/types.ts';
+import { CAPTAINS } from '../i18n/game.ts';
+import { getT } from '../i18n/index.ts';
 
 /** Nautical medals: decided from the match state and kept on this device. */
 export const SWIFT_WIN_TURNS = 45;
@@ -20,38 +22,38 @@ export interface AchievementDef {
 }
 
 const CAPTAIN_MEDAL_NAMES: Readonly<Record<StarterCaptainId, string>> = {
-  cartographer: 'Carta completa',
-  merchant: 'Balanza de oro',
-  forger: 'Yunque de obsidiana',
-  lookout: 'Ojo del Corsario',
+  get cartographer() { return getT().medals.winCartographer; },
+  get merchant() { return getT().medals.winMerchant; },
+  get forger() { return getT().medals.winForger; },
+  get lookout() { return getT().medals.winLookout; },
 };
 
 export const ACHIEVEMENTS: readonly AchievementDef[] = [
   ...STARTER_CAPTAINS.map((captainId): AchievementDef => ({
     id: `win_${captainId}`,
-    name: CAPTAIN_MEDAL_NAMES[captainId],
-    description: `Gana una partida con ${CAPTAINS[captainId].name}.`,
+    get name() { return CAPTAIN_MEDAL_NAMES[captainId]; },
+    get description() { return getT().medals.captainGoal(CAPTAINS[captainId].name); },
     captainId,
   })),
   {
     id: 'dominion',
-    name: 'Dominio del archipiélago',
-    description: 'Controla a la vez la Gran Ruta Comercial y el Mayor Ejército.',
+    get name() { return getT().medals.dominion; },
+    get description() { return getT().medals.dominionGoal; },
   },
   {
     id: 'swift',
-    name: 'Viento en popa',
-    description: `Gana antes de que la mesa juegue ${SWIFT_WIN_TURNS} turnos.`,
+    get name() { return getT().medals.swift; },
+    get description() { return getT().medals.swiftGoal(SWIFT_WIN_TURNS); },
   },
   {
     id: 'no_ports',
-    name: 'Sin amarres',
-    description: 'Gana sin cambiar recursos con la ventaja de un muelle 3:1 o 2:1.',
+    get name() { return getT().medals.noPorts; },
+    get description() { return getT().medals.noPortsGoal; },
   },
   {
     id: 'beat_strategist',
-    name: 'Jaque al Estratega',
-    description: 'Gana una partida en la que navegue un Gran Estratega.',
+    get name() { return getT().medals.strategist; },
+    get description() { return getT().medals.strategistGoal; },
   },
 ];
 

@@ -4,42 +4,41 @@ import { getAllianceTarget, isAllianceCrew } from '../../core/teams.ts';
 import { TIDE_TURNS } from '../../core/obsidianRules.ts';
 import type { BoardSize, MapMode, Ruleset } from '../../core/types.ts';
 import { playUiTap } from '../../utils/soundEffects.ts';
+import { getT, useT } from '../../i18n/index.ts';
 
 const RULESET_LABELS: Readonly<
   Record<Ruleset, { readonly title: string; readonly hint: string; readonly note: string }>
 > = {
   obsidian: {
-    title: 'Islas de Obsidiana',
-    hint: 'Enclaves y mareas',
-    note: `Cada ciudadela se especializa en Lonja, Fortaleza o Astillero, y la marea cambia las reglas cada ${TIDE_TURNS} turnos.`,
+    get title() { return getT().options.obsidian; },
+    get hint() { return getT().options.obsidianHint; },
+    get note() { return getT().options.obsidianNote(TIDE_TURNS); },
   },
   classic: {
-    title: 'Travesía Clásica',
-    hint: 'Reglas de siempre',
-    note: 'Ciudadelas sin especializar y aguas siempre en calma.',
+    get title() { return getT().options.classic; },
+    get hint() { return getT().options.classicHint; },
+    get note() { return getT().options.classicNote; },
   },
 };
 
 const TARGET_LABELS: Readonly<Record<VictoryTarget, string>> = {
-  8: 'Rápida',
-  10: 'Estándar',
-  12: 'Épica',
+  get 8() { return getT().options.quick; },
+  get 10() { return getT().options.standard; },
+  get 12() { return getT().options.epic; },
 };
 
 const MAP_LABELS: Readonly<Record<MapMode, { readonly title: string; readonly hint: string }>> = {
-  balanced: { title: 'Equilibrado', hint: 'Sin 6 y 8 juntos' },
-  random: { title: 'Aleatorio', hint: 'Todo al azar' },
-  fog: { title: 'Niebla de Alta Mar', hint: 'Explora la costa' },
-  obsidian_isle: { title: 'Isla de Obsidiana', hint: 'Disputa el centro' },
+  balanced: { get title() { return getT().options.balanced; }, get hint() { return getT().options.balancedHint; } },
+  random: { get title() { return getT().options.random; }, get hint() { return getT().options.randomHint; } },
+  fog: { get title() { return getT().options.fog; }, get hint() { return getT().options.fogHint; } },
+  obsidian_isle: { get title() { return getT().options.isle; }, get hint() { return getT().options.isleHint; } },
 };
 
 const MAP_NOTES: Readonly<Partial<Record<MapMode, string>>> = {
-  fog: 'La costa empieza oculta. Construye junto a una loseta para descubrirla y recibir 1 recurso de ella.',
-  obsidian_isle: 'El volcán central, con un 6 o un 8, produce el doble. Lo rodean aguas y arrecifes que no producen.',
+  get fog() { return getT().options.fogNote; },
+  get obsidian_isle() { return getT().options.isleNote; },
 };
 
-const LARGE_ISLE_NOTE =
-  'Dos volcanes centrales producen el doble, uno de ellos con un 6 o un 8. Los rodean aguas y arrecifes que no producen.';
 
 const BOARD_SIZES: readonly {
   readonly id: BoardSize;
@@ -48,24 +47,21 @@ const BOARD_SIZES: readonly {
   /** Land and water of «Rutas y Corsarios». */
   readonly archipelagoTiles: number;
 }[] = [
-  { id: 'standard', title: 'Clásico', tiles: 19, archipelagoTiles: 37 },
-  { id: 'large', title: 'Gran Flota', tiles: 30, archipelagoTiles: 61 },
+  { id: 'standard', get title() { return getT().options.sizeStandard; }, tiles: 19, archipelagoTiles: 37 },
+  { id: 'large', get title() { return getT().options.sizeLarge; }, tiles: 30, archipelagoTiles: 61 },
 ];
 
 const EXPANSIONS: readonly { readonly isOn: boolean; readonly title: string; readonly hint: string }[] = [
-  { isOn: false, title: 'Juego base', hint: 'Una sola isla' },
-  { isOn: true, title: 'Rutas y Corsarios', hint: 'Islas y navíos' },
+  { isOn: false, get title() { return getT().options.base; }, get hint() { return getT().options.baseHint; } },
+  { isOn: true, get title() { return getT().options.routes; }, get hint() { return getT().options.routesHint; } },
 ];
 
-const EXPANSION_NOTE =
-  'Cuatro islas separadas por canales. Bota navíos (1 Teca y 1 Cáñamo) hacia las exteriores, donde los Islotes de Obsidiana dan 1 recurso a tu elección, y vigila al Buque Corsario.';
-
-const TEAM_SIZE_WORDS: Readonly<Record<number, string>> = { 4: 'los dos', 6: 'los tres' };
+const TEAM_SIZE_WORDS: Readonly<Record<number, string>> = { get 4() { return getT().options.bothOf; }, get 6() { return getT().options.allThree; } };
 
 const TURN_LIMIT_LABELS: Readonly<Record<TurnLimit, { readonly title: string; readonly hint: string }>> = {
-  0: { title: 'Sin límite', hint: 'Con calma' },
-  60: { title: '60 s', hint: 'Ágil' },
-  90: { title: '90 s', hint: 'Holgado' },
+  0: { get title() { return getT().options.noLimit; }, get hint() { return getT().options.noLimitHint; } },
+  60: { title: '60 s', get hint() { return getT().options.briskHint; } },
+  90: { title: '90 s', get hint() { return getT().options.roomyHint; } },
 };
 
 /** Ruleset, teams, victory target, map layout and, in online rooms, the turn clock. Without `onChange` it is a read-only summary (guests). */
@@ -81,6 +77,7 @@ export function GameOptionsPicker({
   /** Five or six cannot refuse the big map, and only four or six can split into teams. */
   readonly crewSize: number;
 }) {
+  const t = useT();
   const readOnly = onChange === undefined;
   const ruleset = value.ruleset ?? 'classic';
   const hasRoutes = value.corsairRoutes === true;
@@ -89,7 +86,7 @@ export function GameOptionsPicker({
   const isAlliance = canAlly && value.alliances === true;
   const isLarge = isFleetRequired || value.grandFleet === true;
   const mapNote =
-    isLarge && value.mapMode === 'obsidian_isle' ? LARGE_ISLE_NOTE : MAP_NOTES[value.mapMode];
+    isLarge && value.mapMode === 'obsidian_isle' ? t.options.largeIsleNote : MAP_NOTES[value.mapMode];
   const pick = (next: GameOptions) => {
     playUiTap();
     onChange?.(next);
@@ -97,7 +94,7 @@ export function GameOptionsPicker({
   return (
     <div className={`game-options ${readOnly ? 'is-readonly' : ''}`}>
       <span className="trade-label" id="opt-ruleset-label">
-        Estilo de partida
+        {t.options.style}
       </span>
       <div className="option-row" role="group" aria-labelledby="opt-ruleset-label">
         {RULESETS.map((id) => (
@@ -119,7 +116,7 @@ export function GameOptionsPicker({
       </small>
 
       <span className="trade-label" id="opt-mode-label">
-        Modo
+        {t.options.mode}
       </span>
       <div className="option-row" role="group" aria-labelledby="opt-mode-label">
         {[false, true].map((isOn) => (
@@ -131,28 +128,27 @@ export function GameOptionsPicker({
             disabled={readOnly || (isOn && !canAlly)}
             onClick={() => pick({ ...value, alliances: isOn })}
           >
-            <strong>{isOn ? 'Alianzas' : 'Individual'}</strong>
+            <strong>{isOn ? t.options.alliances : t.options.single}</strong>
             <small>
               {!isOn
-                ? 'Todos contra todos'
+                ? t.options.all
                 : canAlly
-                  ? `${crewSize / 2} contra ${crewSize / 2}`
-                  : 'Con 4 o 6 navegantes'}
+                  ? t.options.versus(crewSize / 2, crewSize / 2)
+                  : t.options.needsCrew}
             </small>
           </button>
         ))}
       </div>
       {isAlliance && (
         <small className="options-note" aria-live="polite">
-          Gana el primer equipo que sume {getAllianceTarget(crewSize)} PV entre {TEAM_SIZE_WORDS[crewSize]}.
-          Los aliados pueden cederse cartas, no se roban y sus puertos no cortan las rutas del equipo.
+          {t.options.allianceNote(getAllianceTarget(crewSize) ?? '', TEAM_SIZE_WORDS[crewSize])}
         </small>
       )}
 
       {!isAlliance && (
         <>
           <span className="trade-label" id="opt-target-label">
-            Puntos de Victoria
+            {t.options.points}
           </span>
           <div className="option-row" role="group" aria-labelledby="opt-target-label">
             {VICTORY_TARGETS.map((target) => (
@@ -164,7 +160,7 @@ export function GameOptionsPicker({
                 disabled={readOnly}
                 onClick={() => pick({ ...value, victoryTarget: target })}
               >
-                <strong>{target} PV</strong>
+                <strong>{t.options.pointsValue(target)}</strong>
                 <small>{TARGET_LABELS[target]}</small>
               </button>
             ))}
@@ -173,7 +169,7 @@ export function GameOptionsPicker({
       )}
 
       <span className="trade-label" id="opt-expansion-label">
-        Expansión
+        {t.options.expansion}
       </span>
       <div className="option-row" role="group" aria-labelledby="opt-expansion-label">
         {EXPANSIONS.map(({ isOn, title, hint }) => (
@@ -198,12 +194,12 @@ export function GameOptionsPicker({
       </div>
       {hasRoutes && (
         <small className="options-note" aria-live="polite">
-          {EXPANSION_NOTE}
+          {t.options.expansionNote}
         </small>
       )}
 
       <span className="trade-label" id="opt-map-label">
-        Mapa
+        {t.options.map}
       </span>
       <div className="option-row is-pairs" role="group" aria-labelledby="opt-map-label">
         {MAP_MODES.map((mode) => (
@@ -228,7 +224,7 @@ export function GameOptionsPicker({
       )}
 
       <span className="trade-label" id="opt-size-label">
-        Tamaño
+        {t.options.size}
       </span>
       <div className="option-row" role="group" aria-labelledby="opt-size-label">
         {BOARD_SIZES.map(({ id, title, tiles, archipelagoTiles }) => {
@@ -243,7 +239,7 @@ export function GameOptionsPicker({
               onClick={() => pick({ ...value, grandFleet: id === 'large' })}
             >
               <strong>{title}</strong>
-              <small>{hasRoutes ? archipelagoTiles : tiles} losetas</small>
+              <small>{t.options.tiles(hasRoutes ? archipelagoTiles : tiles)}</small>
             </button>
           );
         })}
@@ -251,17 +247,15 @@ export function GameOptionsPicker({
       {isLarge && (
         <small className="options-note" aria-live="polite">
           {isFleetRequired
-            ? `Obligatoria en tripulaciones de ${GRAND_FLEET_MIN_PLAYERS} o 6. Con ${GRAND_FLEET_MIN_PLAYERS} o más en la mesa, tras cada turno los demás pueden construir o comprar cartas${
-                withTurnLimit ? `, con ${SPECIAL_BUILD_SECONDS} s cada uno` : ''
-              }.`
-            : 'Un archipiélago mayor, con 11 muelles y más sitio para todos.'}
+            ? t.options.fleetNote(GRAND_FLEET_MIN_PLAYERS, GRAND_FLEET_MIN_PLAYERS, withTurnLimit ? t.options.eachSeconds(SPECIAL_BUILD_SECONDS) : '')
+            : t.options.bigMapNote}
         </small>
       )}
 
       {withTurnLimit && (
         <>
           <span className="trade-label" id="opt-clock-label">
-            Tiempo por turno
+            {t.options.turnTime}
           </span>
           <div className="option-row" role="group" aria-labelledby="opt-clock-label">
             {TURN_LIMITS.map((limit) => {
@@ -283,7 +277,7 @@ export function GameOptionsPicker({
           </div>
         </>
       )}
-      {readOnly && <small className="options-note">El anfitrión elige las opciones.</small>}
+      {readOnly && <small className="options-note">{t.options.hostPicks}</small>}
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import { Component, lazy, Suspense } from 'react';
 import type { ReactNode } from 'react';
+import { getT } from '../i18n/index.ts';
 
 /** Secondary panels: downloaded after the first paint instead of with the main bundle. */
 const loadGuide = () => import('./menu/HowToPlayModal.tsx');
@@ -35,7 +36,7 @@ export class LazyPanel extends Component<{ readonly children: ReactNode }, { rea
     if (this.state.hasFailed) {
       return (
         <div className="panel-failed" role="alert">
-          No se pudo abrir este panel. Comprueba tu conexión.
+          {getT().lazy.failed}
         </div>
       );
     }

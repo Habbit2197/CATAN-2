@@ -3,19 +3,21 @@ import { shareInvite } from '../../utils/invite.ts';
 import type { ShareResult } from '../../utils/invite.ts';
 import { playUiTap } from '../../utils/soundEffects.ts';
 import { GameIcon } from '../hud/GameIcons.tsx';
+import { getT, useT } from '../../i18n/index.ts';
 
 const FEEDBACK: Readonly<Record<ShareResult, string>> = {
-  shared: 'Invitación enviada.',
-  copied: 'Enlace copiado. Pégalo donde quieras.',
+  get shared() { return getT().inviteButton.shared; },
+  get copied() { return getT().inviteButton.copied; },
   cancelled: '',
-  failed: 'No se pudo copiar. Dicta el código a tu tripulación.',
+  get failed() { return getT().inviteButton.failed; },
 };
 
 export function InviteButton({ code }: { readonly code: string }) {
+  const t = useT();
   const [result, setResult] = useState<ShareResult | null>(null);
   return (
     <div className="invite-row">
-      <span className="invite-code" aria-label={`Código ${code.split('').join(' ')}`}>
+      <span className="invite-code" aria-label={t.inviteButton.code(code.split('').join(' '))}>
         {code}
       </span>
       <button
@@ -27,7 +29,7 @@ export function InviteButton({ code }: { readonly code: string }) {
         }}
       >
         <GameIcon name="share" size={16} />
-        Compartir enlace
+        {t.inviteButton.share}
       </button>
       <small role="status">{result && FEEDBACK[result]}</small>
     </div>

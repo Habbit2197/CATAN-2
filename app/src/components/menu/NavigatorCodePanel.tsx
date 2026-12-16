@@ -4,22 +4,26 @@ import type { NavigatorExport } from '../../utils/navigatorCode.ts';
 import { playUiTap } from '../../utils/soundEffects.ts';
 import { summarizeNavigator } from '../../utils/trophies.ts';
 import { GameIcon } from '../hud/GameIcons.tsx';
+import { getT, useT } from '../../i18n/index.ts';
+import { localizeMessage } from '../../i18n/messages.ts';
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 function describeNavigator(data: NavigatorExport): string {
+  const t = getT();
   const { rank, tierTotal } = summarizeNavigator(data);
   return [
-    data.profile.name || 'Navegante sin nombre',
+    data.profile.name || t.navigatorCode.nameless,
     rank.name,
-    count(data.record.played, 'partida', 'partidas'),
-    count(data.record.wins, 'victoria', 'victorias'),
-    count(tierTotal, 'nivel de trofeo', 'niveles de trofeo'),
+    count(data.record.played, t.navigatorCode.match, t.navigatorCode.matches),
+    count(data.record.wins, t.navigatorCode.win, t.navigatorCode.wins),
+    count(tierTotal, t.navigatorCode.tier, t.navigatorCode.tiers),
   ].join(' · ');
 }
 
 /** Carries the profile to another device as a line of text, without an account. */
 export function NavigatorCodePanel({ onImported }: { readonly onImported: () => void }) {
+  const t = useT();
   const id = useId();
   const [code, setCode] = useState<string | null>(null);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'manual'>('idle');
@@ -42,14 +46,13 @@ export function NavigatorCodePanel({ onImported }: { readonly onImported: () => 
 
   return (
     <section className="navigator-code" aria-labelledby={`${id}-title`}>
-      <h3 id={`${id}-title`}>Código de Navegante</h3>
+      <h3 id={`${id}-title`}>{t.navigatorCode.title}</h3>
       <p>
-        Lleva tu perfil a otro navegador, móvil u ordenador: genera el código aquí y pégalo allí. No hace falta
-        registrarse.
+        {t.navigatorCode.intro}
       </p>
       <button type="button" className="option-btn code-btn" onClick={() => void generate()}>
         <GameIcon name="share" size={17} />
-        Generar y copiar mi código
+        {t.navigatorCode.generate}
       </button>
       {code && (
         <>
@@ -58,18 +61,18 @@ export function NavigatorCodePanel({ onImported }: { readonly onImported: () => 
             readOnly
             rows={3}
             value={code}
-            aria-label="Tu Código de Navegante"
+            aria-label={t.navigatorCode.yours}
             onFocus={(event) => event.target.select()}
           />
           <p className="code-note" role="status">
             {copyState === 'copied'
-              ? 'Copiado. Guarda solo lo conseguido hasta ahora: genera otro cuando avances.'
-              : 'Selecciona el código y cópialo.'}
+              ? t.navigatorCode.copied
+              : t.navigatorCode.copyByHand}
           </p>
         </>
       )}
 
-      <label htmlFor={`${id}-paste`}>Cargar un código de otro dispositivo</label>
+      <label htmlFor={`${id}-paste`}>{t.navigatorCode.load}</label>
       <textarea
         id={`${id}-paste`}
         className="code-field"
@@ -88,12 +91,12 @@ export function NavigatorCodePanel({ onImported }: { readonly onImported: () => 
       />
       <p id={`${id}-result`} className={`code-note ${decoded && !decoded.ok ? 'is-error' : ''}`} role="status">
         {isDone
-          ? 'Perfil cargado en este dispositivo.'
+          ? t.navigatorCode.loaded
           : decoded === null
-            ? 'Se combina con lo que ya tengas aquí: de cada marca queda la mejor y no se pierde nada.'
+            ? t.navigatorCode.merge
             : decoded.ok
               ? describeNavigator(decoded.data)
-              : decoded.error}
+              : localizeMessage(decoded.error)}
       </p>
       {decoded?.ok && !isDone && (
         <button
@@ -108,7 +111,7 @@ export function NavigatorCodePanel({ onImported }: { readonly onImported: () => 
           }}
         >
           <GameIcon name="check" size={17} />
-          Cargar este perfil
+          {t.navigatorCode.loadThis}
         </button>
       )}
     </section>

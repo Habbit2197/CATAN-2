@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ObsidianStone } from './KharosMark.tsx';
+import { useT } from '../../i18n/index.ts';
 
 const PLAY_MS = 2500;
 const LEAVE_MS = 420;
@@ -9,6 +10,7 @@ const LEAVE_MS = 420;
  * title appears. Any tap or key skips it; the menu is already mounted underneath.
  */
 export function IntroSplash({ onDone }: { readonly onDone: () => void }) {
+  const t = useT();
   const [isLeaving, setIsLeaving] = useState(false);
 
   useEffect(() => {
@@ -30,7 +32,7 @@ export function IntroSplash({ onDone }: { readonly onDone: () => void }) {
       type="button"
       className={`intro-splash ${isLeaving ? 'is-leaving' : ''}`}
       onClick={() => setIsLeaving(true)}
-      aria-label="Kharos: Islas de Obsidiana. Saltar introducción"
+      aria-label={t.intro.label}
     >
       <svg viewBox="-160 -160 320 320" className="intro-chart" aria-hidden="true">
         <g className="intro-rhumbs" stroke="#e9d9ad" strokeWidth="0.6">
@@ -78,9 +80,9 @@ export function IntroSplash({ onDone }: { readonly onDone: () => void }) {
       </svg>
 
       <span className="intro-title">
-        Kharos<small>Islas de Obsidiana</small>
+        Kharos<small>{t.intro.subtitle}</small>
       </span>
-      <span className="intro-hint">Toca para zarpar</span>
+      <span className="intro-hint">{t.intro.tap}</span>
     </button>
   );
 }

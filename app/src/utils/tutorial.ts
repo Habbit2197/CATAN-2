@@ -10,6 +10,7 @@ import {
 } from '../core/gameEngine.ts';
 import { generateBoard, getVertexPips, getVisiblePips } from '../core/hexMath.ts';
 import type { GameState } from '../core/types.ts';
+import { getT } from '../i18n/index.ts';
 
 /**
  * Guided practice match against two apprentices. It is a real game on a real board: only
@@ -37,10 +38,11 @@ export interface TutorialHint {
 }
 
 export function createTutorialGame(rng: () => number = Math.random): GameState {
+  const t = getT();
   const state = createGameState(
     generateBoard(rng, 'balanced'),
     [
-      { id: TUTORIAL_PLAYER_ID, name: 'Navegante', color: '#ef4444', captainId: 'merchant' },
+      { id: TUTORIAL_PLAYER_ID, name: t.tutorial.you, color: '#ef4444', captainId: 'merchant' },
       { id: 'p2', name: 'Mateo (IA)', color: '#3b82f6', captainId: 'cartographer', isBot: true, botLevel: 'apprentice' },
       { id: 'p3', name: 'Sofía (IA)', color: '#f59e0b', captainId: 'forger', isBot: true, botLevel: 'apprentice' },
     ],
@@ -97,30 +99,31 @@ export function getTutorialHint(
   progress: TutorialProgress,
   isRouteArmed: boolean,
 ): TutorialHint {
+  const t = getT();
   const active = getActivePlayer(state);
   const isMine = active.id === TUTORIAL_PLAYER_ID;
 
   if (state.phase === 'SETUP_ROUND_1' || state.phase === 'SETUP_ROUND_2') {
     if (!isMine) {
-      return { milestone: 1, title: 'Despliegue inicial', text: 'Tus rivales colocan sus puertos. Enseguida vuelve tu turno.' };
+      return { milestone: 1, title: t.tutorial.deployTitle, text: t.tutorial.deployText };
     }
     const isSecond = state.phase === 'SETUP_ROUND_2';
     if (state.setupStep === 'SETTLEMENT') {
       const id = best(getLegalSetupSettlementVertices(state), (v) => getVertexPips(state.board, v).pips);
       return {
         milestone: 1,
-        title: isSecond ? 'Funda tu segundo puerto' : 'Funda tu primer puerto',
+        title: isSecond ? t.tutorial.secondPort : t.tutorial.firstPort,
         text: isSecond
-          ? 'Busca recursos que aún no tengas. Este puerto te da ya una carta de cada isla que toca.'
-          : 'Cuantos más puntos bajo el número de una isla, más a menudo produce. La flecha marca un buen sitio.',
+          ? t.tutorial.secondPortText
+          : t.tutorial.firstPortText,
         ...(id ? { target: { kind: 'vertex', id } } : {}),
       };
     }
     const id = best(getLegalSetupRoadEdges(state), (e) => scoreRoute(state, e));
     return {
       milestone: 1,
-      title: 'Traza un camino',
-      text: 'Sale del puerto que acabas de fundar y decide hacia dónde crecerás.',
+      title: t.tutorial.pathTitle,
+      text: t.tutorial.pathText,
       ...(id ? { target: { kind: 'edge', id } } : {}),
     };
   }
@@ -128,8 +131,8 @@ export function getTutorialHint(
   if (state.phase === 'GAME_OVER' || (progress.hasMovedRobber && state.phase !== 'MOVE_ROBBER')) {
     return {
       milestone: 4,
-      title: '¡Ya sabes navegar!',
-      text: 'Colocar, producir, construir y usar el corsario. Termina esta partida o vuelve al menú.',
+      title: t.tutorial.doneTitle,
+      text: t.tutorial.doneText,
     };
   }
 
@@ -137,47 +140,47 @@ export function getTutorialHint(
   if (!isMine) {
     return {
       milestone: built ? 3 : 2,
-      title: `Turno de ${active.name.replace(' (IA)', '')}`,
-      text: 'Con las tiradas de los demás también recibes recursos si sale el número de tus islas.',
+      title: t.tutorial.turnOf(active.name.replace(' (IA)', '')),
+      text: t.tutorial.turnOfText,
     };
   }
 
   if (state.phase === 'MOVE_ROBBER') {
     if (hasPendingDiscards(state)) {
-      return { milestone: 3, title: 'Ha salido un 7', text: 'Quien tiene más de 7 cartas descarta la mitad antes de mover al corsario.' };
+      return { milestone: 3, title: t.tutorial.sevenTitle, text: t.tutorial.sevenText };
     }
     if (state.pendingStealVictimIds.length > 0) {
-      return { milestone: 3, title: 'Elige a quién robar', text: 'Te llevas una carta al azar de ese rival.' };
+      return { milestone: 3, title: t.tutorial.stealTitle, text: t.tutorial.stealText };
     }
     const id = best(getLegalRobberHexIds(state), (h) => scoreRobbery(state, h));
     return {
       milestone: 3,
-      title: 'Mueve el corsario',
-      text: 'Toca una isla: dejará de producir y robarás una carta a un rival que tenga puerto en ella.',
+      title: t.tutorial.corsairTitle,
+      text: t.tutorial.corsairText,
       ...(id ? { target: { kind: 'hex', id } } : {}),
     };
   }
 
   if (state.phase === 'ROLL_DICE') {
     return built
-      ? { milestone: 3, title: 'Vuelve a tirar', text: 'En esta práctica saldrá un 7: nadie produce y mandas tú sobre el corsario.', focus: 'roll' }
-      : { milestone: 2, title: 'Tira los dados', text: 'Las islas con el número que salga dan una carta por cada puerto que las toque.', focus: 'roll' };
+      ? { milestone: 3, title: t.tutorial.rollAgain, text: t.tutorial.rollAgainText, focus: 'roll' }
+      : { milestone: 2, title: t.tutorial.roll, text: t.tutorial.rollText, focus: 'roll' };
   }
 
   if (built) {
-    return { milestone: 3, title: 'Termina el turno', text: 'Ya has construido. Cede el timón; en tu próxima tirada llegará el corsario.', focus: 'end-turn' };
+    return { milestone: 3, title: t.tutorial.endTurn, text: t.tutorial.endTurnText, focus: 'end-turn' };
   }
   if (!canAffordRoad(active)) {
-    return { milestone: 2, title: 'Te faltan cartas', text: 'Una ruta cuesta 1 de Teca y 1 de Piedra. Termina el turno y vuelve a tirar.', focus: 'end-turn' };
+    return { milestone: 2, title: t.tutorial.shortTitle, text: t.tutorial.shortText, focus: 'end-turn' };
   }
   if (!isRouteArmed) {
-    return { milestone: 2, title: 'Construye una ruta', text: 'Pulsa «Ruta»: cuesta 1 de Teca y 1 de Piedra, y ya las tienes.', focus: 'road' };
+    return { milestone: 2, title: t.tutorial.buildTitle, text: t.tutorial.buildText, focus: 'road' };
   }
   const id = best(getLegalRoadEdges(state), (e) => scoreRoute(state, e));
   return {
     milestone: 2,
-    title: 'Elige el tramo',
-    text: 'Cualquiera de los iluminados sirve. La flecha apunta al que lleva a mejor sitio.',
+    title: t.tutorial.edgeTitle,
+    text: t.tutorial.edgeText,
     ...(id ? { target: { kind: 'edge', id } } : {}),
   };
 }

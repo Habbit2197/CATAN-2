@@ -5,6 +5,7 @@ import { getIslands } from '../core/hexMath.ts';
 import type { EnclaveType, GameState } from '../core/types.ts';
 import type { UnlockedAchievements } from './achievements.ts';
 import type { PlayerRecord } from './playerStats.ts';
+import { getT } from '../i18n/index.ts';
 
 /**
  * Trophies of «La Vitrina del Navegante». Everything here is worked out from what the device
@@ -106,10 +107,10 @@ export const TIERS = ['bronze', 'silver', 'gold', 'obsidian'] as const;
 export type TrophyTier = (typeof TIERS)[number];
 
 export const TIER_LABELS: Readonly<Record<TrophyTier, string>> = {
-  bronze: 'Bronce',
-  silver: 'Plata',
-  gold: 'Oro',
-  obsidian: 'Obsidiana',
+  get bronze() { return getT().trophies.bronze; },
+  get silver() { return getT().trophies.silver; },
+  get gold() { return getT().trophies.gold; },
+  get obsidian() { return getT().trophies.obsidian; },
 };
 
 /** Reaching this tier of a trophy opens its title. */
@@ -119,9 +120,9 @@ export type TrophyId = FeatId | 'campaign';
 export type TrophyGroup = 'conquest' | 'sea' | 'mastery';
 
 export const TROPHY_GROUPS: readonly { readonly id: TrophyGroup; readonly name: string }[] = [
-  { id: 'conquest', name: 'Conquista' },
-  { id: 'sea', name: 'Dominio marítimo' },
-  { id: 'mastery', name: 'Maestría' },
+  { id: 'conquest', get name() { return getT().trophies.conquest; } },
+  { id: 'sea', get name() { return getT().trophies.sea; } },
+  { id: 'mastery', get name() { return getT().trophies.mastery; } },
 ];
 
 export interface TrophyDef {
@@ -135,95 +136,95 @@ export interface TrophyDef {
   readonly describe: (goal: number) => string;
 }
 
-const times = (n: number, text: string) => (n === 1 ? `${text}.` : `${text} en ${n} partidas.`);
-const wins = (n: number, how: string) => `Gana ${n === 1 ? 'una partida' : `${n} partidas`} ${how}.`;
+const times = (n: number, text: string) => (n === 1 ? `${text}.` : getT().trophies.timesMany(text, n));
+const wins = (n: number, how: string) => getT().trophies.winsGoal(n === 1 ? getT().trophies.oneMatch : getT().trophies.manyMatches(n), how);
 
 export const TROPHIES: readonly TrophyDef[] = [
   {
     id: 'enclaves',
     group: 'conquest',
-    name: 'Señorío de piedra',
-    title: 'Señor de los Enclaves',
+    get name() { return getT().trophies.enclaves; },
+    get title() { return getT().trophies.enclavesTitle; },
     goals: [3, 10, 25, 60],
-    describe: (n) => `Construye ${n} enclaves entre todas tus partidas.`,
+    describe: (n) => getT().trophies.enclavesGoal(n),
   },
   {
     id: 'trio',
     group: 'conquest',
-    name: 'Las tres enseñas',
-    title: 'Gobernador de las Islas',
+    get name() { return getT().trophies.trio; },
+    get title() { return getT().trophies.trioTitle; },
     goals: [1, 3, 8, 20],
     describe: (n) =>
       n === 1
-        ? 'Levanta Lonja, Fortaleza y Astillero en una misma partida.'
-        : `Levanta Lonja, Fortaleza y Astillero en cada una de ${n} partidas.`,
+        ? getT().trophies.trioOnce
+        : getT().trophies.trioMany(n),
   },
   {
     id: 'summit',
     group: 'conquest',
-    name: 'Cima del archipiélago',
-    title: 'Conquistador',
+    get name() { return getT().trophies.summit; },
+    get title() { return getT().trophies.summitTitle; },
     goals: [1, 3, 6, 12],
-    describe: (n) => wins(n, `con ${SUMMIT_POINTS} o más puntos de victoria`),
+    describe: (n) => wins(n, getT().trophies.summitGoal(SUMMIT_POINTS)),
   },
   {
     id: 'ships',
     group: 'sea',
-    name: 'Gran astillero',
-    title: 'Armador Mayor',
+    get name() { return getT().trophies.ships; },
+    get title() { return getT().trophies.shipsTitle; },
     goals: [10, 40, 100, 250],
-    describe: (n) => `Bota ${n} navíos entre todas tus partidas.`,
+    describe: (n) => getT().trophies.shipsGoal(n),
   },
   {
     id: 'four_isles',
     group: 'sea',
-    name: 'Cuatro orillas',
-    title: 'Señor de los Estrechos',
+    get name() { return getT().trophies.fourIsles; },
+    get title() { return getT().trophies.fourIslesTitle; },
     goals: [1, 3, 7, 15],
-    describe: (n) => times(n, 'Une las 4 islas de «Rutas y Corsarios» con una sola red'),
+    describe: (n) => times(n, getT().trophies.fourIslesGoal),
   },
   {
     id: 'islets',
     group: 'sea',
-    name: 'Mercader de islotes',
-    title: 'Tratante de Obsidiana',
+    get name() { return getT().trophies.islets; },
+    get title() { return getT().trophies.isletsTitle; },
     goals: [5, 25, 75, 200],
-    describe: (n) => `Elige ${n} mercancías en los Islotes de Obsidiana.`,
+    describe: (n) => getT().trophies.isletsGoal(n),
   },
   {
     id: 'campaign',
     group: 'mastery',
-    name: 'La gran travesía',
-    title: 'Viajero de Kharos',
+    get name() { return getT().trophies.campaign; },
+    get title() { return getT().trophies.campaignTitle; },
     goals: [1, 3, 5, 6],
     describe: (n) =>
       n === CAMPAIGN_CHAPTERS.length
-        ? `Completa los ${n} capítulos de la Campaña.`
-        : `Completa ${n === 1 ? 'un capítulo' : `${n} capítulos`} de la Campaña.`,
+        ? getT().trophies.campaignAll(n)
+        : getT().trophies.campaignGoal(n === 1 ? getT().trophies.oneChapter : getT().trophies.manyChapters(n)),
   },
   {
     id: 'night',
     group: 'mastery',
-    name: 'Bajo las antorchas',
-    title: 'Navegante Nocturno',
+    get name() { return getT().trophies.night; },
+    get title() { return getT().trophies.nightTitle; },
     goals: [1, 5, 15, 30],
-    describe: (n) => wins(n, 'con el ambiente «Noche de Obsidiana»'),
+    describe: (n) => wins(n, getT().trophies.nightGoal),
   },
   {
     id: 'alliance',
     group: 'mastery',
-    name: 'Pacto de tres',
-    title: 'Voz de la Alianza',
+    get name() { return getT().trophies.alliance; },
+    get title() { return getT().trophies.allianceTitle; },
     goals: [1, 3, 8, 20],
-    describe: (n) => wins(n, 'de «Alianzas» 3 contra 3'),
+    describe: (n) => wins(n, getT().trophies.allianceGoal),
   },
   {
     id: 'fleet',
     group: 'mastery',
-    name: 'Seis velas',
-    title: 'Azote de la Gran Flota',
+    get name() { return getT().trophies.fleet; },
+    get title() { return getT().trophies.fleetTitle; },
     goals: [1, 3, 8, 20],
-    describe: (n) => wins(n, 'de «Gran Flota» con 6 navegantes, sin equipos'),
+    describe: (n) => wins(n, getT().trophies.fleetGoal),
   },
 ];
 
@@ -265,15 +266,15 @@ export interface Rank {
 }
 
 export const RANKS: readonly Rank[] = [
-  { name: 'Grumete', minXp: 0 },
-  { name: 'Marinero', minXp: 150 },
-  { name: 'Timonel', minXp: 400 },
-  { name: 'Contramaestre', minXp: 900 },
-  { name: 'Piloto', minXp: 1700 },
-  { name: 'Capitán', minXp: 3000 },
-  { name: 'Comodoro', minXp: 5000 },
-  { name: 'Almirante', minXp: 8000 },
-  { name: 'Leyenda de Kharos', minXp: 11000 },
+  { get name() { return getT().trophies.rank1; }, minXp: 0 },
+  { get name() { return getT().trophies.rank2; }, minXp: 150 },
+  { get name() { return getT().trophies.rank3; }, minXp: 400 },
+  { get name() { return getT().trophies.rank4; }, minXp: 900 },
+  { get name() { return getT().trophies.rank5; }, minXp: 1700 },
+  { get name() { return getT().trophies.rank6; }, minXp: 3000 },
+  { get name() { return getT().trophies.rank7; }, minXp: 5000 },
+  { get name() { return getT().trophies.rank8; }, minXp: 8000 },
+  { get name() { return getT().trophies.rank9; }, minXp: 11000 },
 ];
 
 export interface NavigatorSummary {

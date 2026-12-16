@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import { GameIcon } from './GameIcons.tsx';
+import { useT } from '../../i18n/index.ts';
 
 const LOW_TIME_SECONDS = 10;
 
 /** Countdown of an online turn. The server enforces it; this only shows it. */
 export function TurnClock({ deadlineAt }: { readonly deadlineAt: number }) {
+  const t = useT();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 250);
@@ -17,7 +19,7 @@ export function TurnClock({ deadlineAt }: { readonly deadlineAt: number }) {
     <div
       className={`turn-clock ${seconds <= LOW_TIME_SECONDS ? 'is-low' : ''}`}
       role="timer"
-      aria-label={`Quedan ${seconds} segundos de turno`}
+      aria-label={t.clock.label(seconds)}
     >
       <GameIcon name="hourglass" size={13} />
       {label}

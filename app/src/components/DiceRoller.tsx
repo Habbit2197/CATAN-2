@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from 'react';
+import { useT } from '../i18n/index.ts';
 
 export interface DiceRollResult {
   readonly die1: number;
@@ -115,6 +116,7 @@ export function DiceRoller({
   canRoll,
   onRoll,
 }: DiceRollerProps) {
+  const t = useT();
   const [previewDice, setPreviewDice] = useState<readonly [number, number]>([3, 4]);
 
   useEffect(() => {
@@ -162,12 +164,12 @@ export function DiceRoller({
       disabled={!canRoll && !isRolling}
       aria-label={
         isRolling
-          ? 'Lanzando dados'
+          ? t.dice.rolling
           : roll
-            ? `Resultado de los dados: ${roll.die1} y ${roll.die2}, total ${roll.total}`
-            : 'Tirar dos dados'
+            ? t.dice.result(roll.die1, roll.die2, roll.total)
+            : t.dice.roll
       }
-      title={canRoll ? 'Toca para tirar los dados' : undefined}
+      title={canRoll ? t.dice.tap : undefined}
     >
       <div className="dice-pair">
         <DieFace key={`a${rollKey}`} value={die1} motion={motion} accent={tone} />
@@ -176,7 +178,7 @@ export function DiceRoller({
 
       <div className={`dice-total-badge tone-${tone}`}>
         <span className="dice-total-label">
-          {isRolling ? '...' : total !== null ? 'Total' : 'Dados'}
+          {isRolling ? '...' : total !== null ? t.dice.total : t.dice.dice}
         </span>
         <strong className="dice-total-value">
           {isRolling ? '?' : total !== null ? total : '—'}

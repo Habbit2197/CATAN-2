@@ -1,23 +1,25 @@
 import { useEffect, useState } from 'react';
 import type { ConnectionStatus as Status } from '../../hooks/useMultiplayerGame.ts';
+import { getT, useT } from '../../i18n/index.ts';
 
 /** After this long the server is probably asleep (Render spins it down when idle). */
 const SLOW_AFTER_MS = 4000;
 
 const LABELS: Readonly<Record<Status, string>> = {
-  idle: 'Sin conexión con el servidor',
-  connecting: 'Conectando con el servidor…',
-  connected: 'Conectado al servidor',
-  reconnecting: 'Conexión perdida. Reconectando…',
+  get idle() { return getT().connection.idle; },
+  get connecting() { return getT().connection.connecting; },
+  get connected() { return getT().connection.connected; },
+  get reconnecting() { return getT().connection.reconnecting; },
 };
 
 function SlowHint() {
+  const t = useT();
   const [isSlow, setIsSlow] = useState(false);
   useEffect(() => {
     const timer = window.setTimeout(() => setIsSlow(true), SLOW_AFTER_MS);
     return () => window.clearTimeout(timer);
   }, []);
-  return isSlow ? <small>El servidor está despertando. Puede tardar hasta un minuto.</small> : null;
+  return isSlow ? <small>{t.connection.slow}</small> : null;
 }
 
 export function ConnectionStatus({
@@ -27,6 +29,7 @@ export function ConnectionStatus({
   readonly status: Status;
   readonly onRetry?: () => void;
 }) {
+  const t = useT();
   return (
     <div className={`connection-status is-${status}`} role="status">
       <span className="connection-light" aria-hidden="true" />
@@ -36,7 +39,7 @@ export function ConnectionStatus({
       </span>
       {status === 'idle' && onRetry && (
         <button type="button" className="connection-retry" onClick={onRetry}>
-          Reintentar
+          {t.connection.retry}
         </button>
       )}
     </div>

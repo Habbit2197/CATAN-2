@@ -19,6 +19,7 @@ import { GameIcon } from './hud/GameIcons.tsx';
 import { getDocks } from './hud/tradeSuggestions.ts';
 import { ResourceIcon } from './ResourceIcon.tsx';
 import { RESOURCE_META, RESOURCE_ORDER } from './resourceMeta.ts';
+import { getT, showName, useT } from '../i18n/index.ts';
 
 export interface CounterPrefill {
   readonly offerId: string;
@@ -59,13 +60,15 @@ function adjustHand(
 }
 
 function formatCards(count: number): string {
-  return count === 1 ? '1 carta' : `${count} cartas`;
+  const t = getT();
+  return count === 1 ? t.trade.oneCard : t.trade.cards(count);
 }
 
 function HandChips({ hand }: { readonly hand: ResourceHand }) {
+  const t = useT();
   // Allies can give or ask for nothing in return
   if (getTotalResourceCards(hand) === 0) {
-    return <small className="offer-nothing">Nada</small>;
+    return <small className="offer-nothing">{t.trade.nothing}</small>;
   }
   return (
     <div className="offer-chips-row">
@@ -90,6 +93,7 @@ export function TradeModal({
   onRedeemTide,
   onClose,
 }: TradeModalProps) {
+  const t = useT();
   const isCounterMode = counterPrefill !== null;
   const [tab, setTab] = useState<'players' | 'bank'>(
     isCounterMode ? 'players' : initialTab,
@@ -155,22 +159,22 @@ export function TradeModal({
         className="modal-card trade-modal-card"
         role="dialog"
         aria-modal="true"
-        aria-label="Comercio marítimo"
+        aria-label={t.trade.label}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
           <h2>
             {isCounterMode
-              ? 'Ajustar Contraoferta'
+              ? t.trade.counterTitle
               : tab === 'players'
-                ? 'Oferta entre Navegantes'
-                : 'Banca, Puertos y Marea'}
+                ? t.trade.playersTitle
+                : t.trade.bankTitle}
           </h2>
           <button
             type="button"
             className="log-close-btn"
             onClick={onClose}
-            aria-label="Cerrar comercio"
+            aria-label={t.trade.close}
           >
             <GameIcon name="close" size={16} />
           </button>
@@ -185,7 +189,7 @@ export function TradeModal({
               className={`mode-tab ${tab === 'players' ? 'is-active' : ''}`}
               onClick={() => setTab('players')}
             >
-              Con Jugadores
+              {t.trade.withPlayers}
             </button>
             <button
               type="button"
@@ -194,11 +198,11 @@ export function TradeModal({
               className={`mode-tab ${tab === 'bank' ? 'is-active' : ''}`}
               onClick={() => setTab('bank')}
             >
-              Banca / Marea
+              {t.trade.bankTab}
               {usableDocks.length > 0 && (
                 <span className="dock-badge">
                   {usableDocks.length}
-                  <span className="sr-only"> muelles aprovechables</span>
+                  <span className="sr-only"> {t.trade.usableDocks}</span>
                 </span>
               )}
             </button>
@@ -209,14 +213,14 @@ export function TradeModal({
           <div className="player-trade-panel">
             {!isCounterMode && (
               <div className="trade-section">
-                <span className="trade-label">Enviar oferta a:</span>
+                <span className="trade-label">{t.trade.sendTo}</span>
                 <div className="trade-target-pills">
                   <button
                     type="button"
                     className={`kind-pill ${targetPlayerId === null ? 'is-active' : ''}`}
                     onClick={() => setTargetPlayerId(null)}
                   >
-                    Todos
+                    {t.trade.everyone}
                   </button>
                   {partners.map((r) => (
                     <button
@@ -232,8 +236,8 @@ export function TradeModal({
                         style={{ backgroundColor: r.color }}
                         aria-hidden="true"
                       />
-                      {r.name}{' '}
-                      {isAlly(r.id) && <small className="ally-tag">aliado</small>}
+                      {showName(r.name)}{' '}
+                      {isAlly(r.id) && <small className="ally-tag">{t.trade.ally}</small>}
                     </button>
                   ))}
                 </div>
@@ -241,20 +245,20 @@ export function TradeModal({
             )}
             {ally && (
               <small className="options-note" aria-live="polite">
-                {ally.name} es de tu equipo: puedes cederle cartas sin recibir nada, o pedírselas.
+                {t.trade.allyNote(showName(ally.name))}
               </small>
             )}
 
             <div className="trade-section">
               <div className="trade-section-head">
-                <span className="trade-label">Toca los iconos que OFRECES:</span>
+                <span className="trade-label">{t.trade.youOffer}</span>
                 {totalOffering > 0 && (
                   <button
                     type="button"
                     className="clear-mini-btn"
                     onClick={() => setOffering(createEmptyHand())}
                   >
-                    Limpiar
+                    {t.trade.clear}
                   </button>
                 )}
               </div>
@@ -288,7 +292,7 @@ export function TradeModal({
                         <button
                           type="button"
                           className="dec-chip-btn"
-                          aria-label={`Quitar 1 ${RESOURCE_META[res].label}`}
+                          aria-label={t.trade.removeOne(RESOURCE_META[res].label)}
                           onClick={() =>
                             setOffering((prev) =>
                               adjustHand(prev, res, -1, available),
@@ -306,14 +310,14 @@ export function TradeModal({
 
             <div className="trade-section">
               <div className="trade-section-head">
-                <span className="trade-label">Toca los iconos que PIDES:</span>
+                <span className="trade-label">{t.trade.youAsk}</span>
                 {totalRequesting > 0 && (
                   <button
                     type="button"
                     className="clear-mini-btn"
                     onClick={() => setRequesting(createEmptyHand())}
                   >
-                    Limpiar
+                    {t.trade.clear}
                   </button>
                 )}
               </div>
@@ -342,7 +346,7 @@ export function TradeModal({
                         <button
                           type="button"
                           className="dec-chip-btn"
-                          aria-label={`Quitar 1 ${RESOURCE_META[res].label}`}
+                          aria-label={t.trade.removeOne(RESOURCE_META[res].label)}
                           onClick={() =>
                             setRequesting((prev) => adjustHand(prev, res, -1, 5))
                           }
@@ -373,19 +377,19 @@ export function TradeModal({
               }}
             >
               {isGift
-                ? `Ceder ${formatCards(totalOffering)} a ${ally.name}`
+                ? t.trade.give(formatCards(totalOffering), showName(ally.name))
                 : ally && totalOffering === 0 && totalRequesting > 0
-                  ? `Pedir ${formatCards(totalRequesting)} a ${ally.name}`
+                  ? t.trade.askFor(formatCards(totalRequesting), showName(ally.name))
                   : isCounterMode
-                    ? 'Enviar contraoferta'
-                    : 'Enviar oferta'}
+                    ? t.trade.sendCounter
+                    : t.trade.send}
             </button>
           </div>
         ) : (
           <div className="player-trade-panel">
             {docks.length > 0 && (
               <div className="trade-section">
-                <span className="trade-label">Tus muelles:</span>
+                <span className="trade-label">{t.trade.yourDocks}</span>
                 <div className="dock-row">
                   {docks.map((dock) => {
                     const isUsable = dock.gives.length > 0;
@@ -408,9 +412,9 @@ export function TradeModal({
                         )}
                         <span>
                           <strong>
-                            {dock.ratio}:1 {dock.resource ? RESOURCE_META[dock.resource].shortLabel : 'cualquiera'}
+                            {dock.ratio}:1 {dock.resource ? RESOURCE_META[dock.resource].shortLabel : t.trade.any}
                           </strong>
-                          <small>{isUsable ? 'Aprovechable ahora' : 'Te faltan cartas'}</small>
+                          <small>{isUsable ? t.trade.usable : t.trade.short}</small>
                         </span>
                       </button>
                     );
@@ -420,7 +424,7 @@ export function TradeModal({
             )}
             <div className="trade-section">
               <span className="trade-label">
-                Entregas ({activeRatio}:1 según tus puertos y Capitán):
+                {t.trade.youGive(activeRatio)}
               </span>
               <div className="trade-options">
                 {RESOURCE_ORDER.map((res) => {
@@ -450,7 +454,7 @@ export function TradeModal({
             </div>
 
             <div className="trade-section">
-              <span className="trade-label">Recibes 1 carta de:</span>
+              <span className="trade-label">{t.trade.youReceive}</span>
               <div className="trade-options">
                 {RESOURCE_ORDER.map((res) => {
                   const meta = RESOURCE_META[res];
@@ -479,14 +483,13 @@ export function TradeModal({
               disabled={!canConfirmBank}
               onClick={() => onTradeBank(giveResource, receiveResource)}
             >
-              Cambiar {activeRatio} {RESOURCE_META[giveResource].shortLabel} → 1{' '}
-              {RESOURCE_META[receiveResource].shortLabel}
+              {t.trade.exchange(activeRatio, RESOURCE_META[giveResource].shortLabel, RESOURCE_META[receiveResource].shortLabel)}
             </button>
 
             <div className="tide-trade-box">
               <div className="trade-label">
-                Fichas de Marea: <strong>{player.tideTokens}</strong> (
-                {TIDE_TRADE_COST}:1 por cualquier recurso)
+                {t.trade.tideTokens} <strong>{player.tideTokens}</strong> (
+                {t.trade.tideRate(TIDE_TRADE_COST)}
               </div>
               <div className="trade-options">
                 {RESOURCE_ORDER.map((res) => (
@@ -507,8 +510,7 @@ export function TradeModal({
                 disabled={!canRedeemTide}
                 onClick={() => onRedeemTide(tideReceive)}
               >
-                Canjear {TIDE_TRADE_COST} Mareas → 1{' '}
-                {RESOURCE_META[tideReceive].shortLabel}
+                {t.trade.redeem(TIDE_TRADE_COST, RESOURCE_META[tideReceive].shortLabel)}
               </button>
             </div>
           </div>
@@ -538,6 +540,7 @@ export function IncomingTradeCard({
   readonly onConfirm: (withPlayerId: string, offerId: string) => void;
   readonly onStartCounter: (offer: TradeOffer, responderId: string) => void;
 }) {
+  const t = useT();
   const proposer = state.players.find((p) => p.id === offer.fromPlayerId);
   const eligibleResponders = state.players.filter(
     (p) =>
@@ -566,28 +569,28 @@ export function IncomingTradeCard({
       );
       const canDeliver = canAfford(proposer.resources, offer.offering);
       const targetName = offer.toPlayerId
-        ? state.players.find((p) => p.id === offer.toPlayerId)?.name ?? 'rival'
-        : 'todos los rivales';
+        ? state.players.find((p) => p.id === offer.toPlayerId)?.name ?? t.trade.aRival
+        : t.trade.allRivals;
       return (
         <div className="incoming-trade-card" role="status">
           <div className="incoming-trade-head">
-            <span className="incoming-badge">Oferta enviada a {targetName}</span>
+            <span className="incoming-badge">{t.trade.sentTo(showName(targetName))}</span>
             <button
               type="button"
               className="pill-cancel-btn"
               onClick={() => onReject(onlineViewerId, offer.id)}
             >
-              Retirar
+              {t.trade.withdraw}
             </button>
           </div>
           <div className="incoming-trade-flow">
             <div className="flow-side">
-              <small>Das</small>
+              <small>{t.trade.give2}</small>
               <HandChips hand={offer.offering} />
             </div>
             <span className="trade-arrow">⇄</span>
             <div className="flow-side">
-              <small>Recibes</small>
+              <small>{t.trade.receive}</small>
               <HandChips hand={offer.requesting} />
             </div>
           </div>
@@ -606,10 +609,10 @@ export function IncomingTradeCard({
                       disabled={!canDeliver}
                       onClick={() => onConfirm(p.id, offer.id)}
                     >
-                      Cerrar trato
+                      {t.trade.closeDeal}
                     </button>
                   ) : (
-                    <small>{hasRejected ? 'Rechaza' : 'Pensando…'}</small>
+                    <small>{hasRejected ? t.trade.rejects : t.trade.thinking}</small>
                   )}
                 </li>
               );
@@ -634,14 +637,14 @@ export function IncomingTradeCard({
         <div className="incoming-trade-card" role="status">
           <div className="incoming-trade-head">
             <span className="incoming-badge">
-              Has aceptado. {proposer.name} elige con quién cerrar el trato.
+              {t.trade.accepted(showName(proposer.name))}
             </span>
             <button
               type="button"
               className="pill-cancel-btn"
               onClick={() => onReject(onlineViewerId, offer.id)}
             >
-              Retirarme
+              {t.trade.stepBack}
             </button>
           </div>
         </div>
@@ -651,7 +654,7 @@ export function IncomingTradeCard({
     const canCounter = !offer.acceptedByPlayerIds?.length;
 
     return (
-      <div className="incoming-trade-card" role="region" aria-label="Oferta de intercambio">
+      <div className="incoming-trade-card" role="region" aria-label={t.trade.incoming}>
         <div className="incoming-trade-head">
           <div className="incoming-proposer">
             <span
@@ -660,19 +663,19 @@ export function IncomingTradeCard({
               aria-hidden="true"
             />
             <strong>
-              {proposer.name} {offer.isCounter ? 'contraoferta' : 'propone'}
+              {showName(proposer.name)} {offer.isCounter ? t.trade.counterOffers : t.trade.proposes}
             </strong>
           </div>
         </div>
 
         <div className="incoming-trade-flow">
           <div className="flow-side">
-            <small>Te da</small>
+            <small>{t.trade.givesYou}</small>
             <HandChips hand={offer.offering} />
           </div>
           <span className="trade-arrow">⇄</span>
           <div className="flow-side">
-            <small>Pide</small>
+            <small>{t.trade.asks}</small>
             <HandChips hand={offer.requesting} />
           </div>
         </div>
@@ -684,7 +687,7 @@ export function IncomingTradeCard({
             disabled={!canAccept}
             onClick={() => onAccept(onlineViewerId, offer.id)}
           >
-            Aceptar
+            {t.trade.accept}
           </button>
           <button
             type="button"
@@ -692,17 +695,17 @@ export function IncomingTradeCard({
             disabled={!canCounter}
             onClick={() => onStartCounter(offer, onlineViewerId)}
           >
-            Contraofertar
+            {t.trade.counter}
           </button>
           <button
             type="button"
             className="trade-resp-btn resp-reject"
             onClick={() => onReject(onlineViewerId, offer.id)}
           >
-            Rechazar
+            {t.trade.reject}
           </button>
         </div>
-        {!canAccept && <small className="trade-shortage">No tienes las cartas que pide.</small>}
+        {!canAccept && <small className="trade-shortage">{t.trade.cannotPay}</small>}
       </div>
     );
   }
@@ -717,13 +720,13 @@ export function IncomingTradeCard({
     return (
       <div className="incoming-trade-card" role="status">
         <div className="incoming-trade-head">
-          <span className="incoming-badge">Evaluando oferta con los bots...</span>
+          <span className="incoming-badge">{t.trade.botsThinking}</span>
           <button
             type="button"
             className="pill-cancel-btn"
             onClick={() => onReject(offer.fromPlayerId, offer.id)}
           >
-            Retirar
+            {t.trade.withdraw}
           </button>
         </div>
       </div>
@@ -733,7 +736,7 @@ export function IncomingTradeCard({
   const canAccept = canAfford(activeResponder.resources, offer.requesting);
 
   return (
-    <div className="incoming-trade-card" role="region" aria-label="Oferta de intercambio local">
+    <div className="incoming-trade-card" role="region" aria-label={t.trade.incomingLocal}>
       <div className="incoming-trade-head">
         <div className="incoming-proposer">
           <span
@@ -742,7 +745,7 @@ export function IncomingTradeCard({
             aria-hidden="true"
           />
           <strong>
-            {proposer.name} {offer.isCounter ? 'contraoferta' : 'propone'}
+            {showName(proposer.name)} {offer.isCounter ? t.trade.counterOffers : t.trade.proposes}
           </strong>
         </div>
         <button
@@ -750,13 +753,13 @@ export function IncomingTradeCard({
           className="pill-cancel-btn"
           onClick={() => onReject(offer.fromPlayerId, offer.id)}
         >
-          Retirar
+          {t.trade.withdraw}
         </button>
       </div>
 
       {eligibleResponders.length > 1 && (
         <div className="responder-tabs">
-          <span>Responde:</span>
+          <span>{t.trade.answers}</span>
           {eligibleResponders.map((r) => (
             <button
               key={r.id}
@@ -769,7 +772,7 @@ export function IncomingTradeCard({
                 style={{ backgroundColor: r.color }}
                 aria-hidden="true"
               />
-              {r.name}
+              {showName(r.name)}
             </button>
           ))}
         </div>
@@ -777,12 +780,12 @@ export function IncomingTradeCard({
 
       <div className="incoming-trade-flow">
         <div className="flow-side">
-          <small>Da</small>
+          <small>{t.trade.gives}</small>
           <HandChips hand={offer.offering} />
         </div>
         <span className="trade-arrow">⇄</span>
         <div className="flow-side">
-          <small>Pide</small>
+          <small>{t.trade.asks}</small>
           <HandChips hand={offer.requesting} />
         </div>
       </div>
@@ -794,21 +797,21 @@ export function IncomingTradeCard({
           disabled={!canAccept}
           onClick={() => onAccept(activeResponder.id, offer.id)}
         >
-          Aceptar ({activeResponder.name})
+          {t.trade.acceptAs(showName(activeResponder.name))}
         </button>
         <button
           type="button"
           className="trade-resp-btn resp-counter"
           onClick={() => onStartCounter(offer, activeResponder.id)}
         >
-          Contraofertar
+          {t.trade.counter}
         </button>
         <button
           type="button"
           className="trade-resp-btn resp-reject"
           onClick={() => onReject(activeResponder.id, offer.id)}
         >
-          Rechazar
+          {t.trade.reject}
         </button>
       </div>
     </div>

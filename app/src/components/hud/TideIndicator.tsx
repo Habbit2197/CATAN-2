@@ -1,8 +1,10 @@
 import { useEffect } from 'react';
-import { TIDE_CYCLE, TIDES } from '../../core/obsidianRules.ts';
+import { TIDE_CYCLE } from '../../core/obsidianRules.ts';
 import type { TideStatus } from '../../core/obsidianRules.ts';
 import { GameIcon } from './GameIcons.tsx';
 import { TIDE_ICONS } from './tideIcons.ts';
+import { TIDES } from '../../i18n/game.ts';
+import { useT } from '../../i18n/index.ts';
 
 /** Active tide and the turns it has left. Opens the sheet below. */
 export function TideIndicator({
@@ -12,13 +14,14 @@ export function TideIndicator({
   readonly tide: TideStatus;
   readonly onOpen: () => void;
 }) {
+  const t = useT();
   return (
     <button
       type="button"
       className="tide-indicator"
       data-tide={current}
       aria-haspopup="dialog"
-      aria-label={`Marea: ${TIDES[current].name}. Cambia en ${turnsLeft === 1 ? '1 turno' : `${turnsLeft} turnos`}`}
+      aria-label={t.tide.label(TIDES[current].name, turnsLeft === 1 ? t.tide.oneTurn : t.tide.turns(turnsLeft))}
       title={`${TIDES[current].name}: ${TIDES[current].effect}`}
       onClick={onOpen}
     >
@@ -39,6 +42,7 @@ export function TideSheet({
   readonly tideTurns: number;
   readonly onClose: () => void;
 }) {
+  const t = useT();
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();
@@ -57,20 +61,20 @@ export function TideSheet({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
-          <h2 id="tide-sheet-title">Ciclo de mareas</h2>
+          <h2 id="tide-sheet-title">{t.tide.title}</h2>
           <button
             type="button"
             className="log-close-btn"
             autoFocus
             onClick={onClose}
-            aria-label="Cerrar mareas"
+            aria-label={t.tide.close}
           >
             <GameIcon name="close" size={16} />
           </button>
         </div>
         <p className="modal-desc">
-          La marea cambia cada {tideTurns} turnos, contando los de todos.{' '}
-          {turnsLeft === 1 ? 'Queda 1 turno' : `Quedan ${turnsLeft} turnos`} para {TIDES[next].name}.
+          {t.tide.every(tideTurns)}{' '}
+          {turnsLeft === 1 ? t.tide.oneLeft : t.tide.left(turnsLeft)} {t.tide.until(TIDES[next].name)}
         </p>
         <ol className="tide-cycle">
           {TIDE_CYCLE.map((id) => (

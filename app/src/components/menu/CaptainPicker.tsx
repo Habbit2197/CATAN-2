@@ -1,10 +1,12 @@
 import { useState } from 'react';
-import { CAPTAIN_ORDER, getCaptainDef } from '../../core/captains.ts';
+import { CAPTAIN_ORDER } from '../../core/captains.ts';
 import type { CaptainId } from '../../core/captains.ts';
 import { getMissingMedal, readUnlockedAchievements } from '../../utils/achievements.ts';
 import { playCardFlip, playUiTap } from '../../utils/soundEffects.ts';
 import { GameCard } from '../GameCard.tsx';
 import { GameIcon } from '../hud/GameIcons.tsx';
+import { getCaptainDef } from '../../i18n/game.ts';
+import { useT } from '../../i18n/index.ts';
 
 /** Locked captains can be tapped to read their ability and the medal that opens them. */
 export function CaptainPicker({
@@ -16,6 +18,7 @@ export function CaptainPicker({
   readonly value: CaptainId;
   readonly onChange: (captainId: CaptainId) => void;
 }) {
+  const t = useT();
   const [unlocked] = useState(readUnlockedAchievements);
   const [inspected, setInspected] = useState<CaptainId | null>(null);
   const shown = inspected ?? value;
@@ -35,7 +38,7 @@ export function CaptainPicker({
                 captainId={id}
                 size="sm"
                 isActive={id === value}
-                lockedHint={medal ? `Bloqueado: consigue la medalla ${medal.name}.` : undefined}
+                lockedHint={medal ? t.captainPicker.locked(medal.name) : undefined}
                 onClick={() => {
                   if (medal) {
                     playUiTap();
@@ -61,7 +64,7 @@ export function CaptainPicker({
         <strong>{captain.shortBadge}</strong> {captain.description}
         {shownMedal && (
           <span className="captain-requirement">
-            {captain.name} se une a ti con la medalla «{shownMedal.name}»: {shownMedal.description}
+            {t.captainPicker.requirement(captain.name, shownMedal.name, shownMedal.description)}
           </span>
         )}
       </p>

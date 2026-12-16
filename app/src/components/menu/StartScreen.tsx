@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { BOT_LEVELS } from '../../core/botPlayer.ts';
 import type { CampaignChapterId } from '../../core/campaign.ts';
-import { CAPTAIN_ORDER, getCaptainDef, STARTER_CAPTAINS } from '../../core/captains.ts';
+import { CAPTAIN_ORDER, STARTER_CAPTAINS } from '../../core/captains.ts';
 import type { CaptainId } from '../../core/captains.ts';
 import { SEAT_PRESETS } from '../../core/gameEngine.ts';
 import {
@@ -17,7 +17,6 @@ import {
   getSmallerTeam,
   isAllianceCrew,
   TEAM_IDS,
-  TEAMS,
 } from '../../core/teams.ts';
 import type { BotLevel, PlayerConfig, TeamId } from '../../core/types.ts';
 import type { useMultiplayerGame } from '../../hooks/useMultiplayerGame.ts';
@@ -25,6 +24,7 @@ import { readNavigatorProfile } from '../../utils/navigatorProfile.ts';
 import { applyUpdate, useHasNetwork, useUpdateReady } from '../../utils/pwa.ts';
 import { playUiTap } from '../../utils/soundEffects.ts';
 import { CaptainEmblem } from '../CaptainEmblem.tsx';
+import { LanguageToggle } from '../LanguageToggle.tsx';
 import { GameIcon } from '../hud/GameIcons.tsx';
 import type { GameIconName } from '../hud/GameIcons.tsx';
 import { GameOptionsPicker } from '../hud/GameOptionsPicker.tsx';
@@ -37,6 +37,9 @@ import { KharosMark } from './KharosMark.tsx';
 import { MenuBackdrop } from './MenuBackdrop.tsx';
 import { PlayerStatsStrip } from './PlayerStatsStrip.tsx';
 import './menu.css';
+import { TEAMS, getCaptainDef } from '../../i18n/game.ts';
+import { getT, showName, useT } from '../../i18n/index.ts';
+import { localizeMessage } from '../../i18n/messages.ts';
 
 type Multiplayer = ReturnType<typeof useMultiplayerGame>;
 type LocalMode = 'vs_bots' | 'pass_and_play';
@@ -48,15 +51,15 @@ const MENU_ENTRIES: readonly {
   readonly title: string;
   readonly hint: string;
 }[] = [
-  { view: 'vs_bots', icon: 'helm', title: 'Contra la IA', hint: 'Tú frente a 2, 3, 4 o 5 rivales' },
-  { view: 'pass_and_play', icon: 'hand', title: 'Pasa y juega', hint: 'Varias personas, un dispositivo' },
-  { view: 'online', icon: 'compass', title: 'Online', hint: 'Crea una sala o únete con un código' },
+  { view: 'vs_bots', icon: 'helm', get title() { return getT().menu.vsBots; }, get hint() { return getT().menu.vsBotsHint; } },
+  { view: 'pass_and_play', icon: 'hand', get title() { return getT().menu.passPlay; }, get hint() { return getT().menu.passPlayHint; } },
+  { view: 'online', icon: 'compass', title: 'Online', get hint() { return getT().menu.onlineHint; } },
 ];
 
 const BOT_LEVEL_LABELS: Readonly<Record<BotLevel, { readonly title: string; readonly hint: string }>> = {
-  apprentice: { title: 'Aprendiz', hint: 'Comete errores' },
-  navigator: { title: 'Navegante', hint: 'Juego sólido' },
-  strategist: { title: 'Gran Estratega', hint: 'Planifica a fondo' },
+  apprentice: { get title() { return getT().menu.apprentice; }, get hint() { return getT().menu.apprenticeHint; } },
+  navigator: { get title() { return getT().menu.navigator; }, get hint() { return getT().menu.navigatorHint; } },
+  strategist: { get title() { return getT().menu.strategist; }, get hint() { return getT().menu.strategistHint; } },
 };
 
 /** Request failures already reach the player through `mp.error`. */
@@ -108,7 +111,7 @@ const ALTERNATE_TEAMS = SEAT_PRESETS.reduce<readonly TeamId[]>(
 const SEAT_OPTIONS = SEAT_COUNTS.map((count) => ({
   value: count,
   title: `${count}`,
-  hint: count >= GRAND_FLEET_MIN_PLAYERS ? 'Gran Flota' : 'navegantes',
+  hint: count >= GRAND_FLEET_MIN_PLAYERS ? getT().menu.grandFleet : getT().menu.seatsHint,
 }));
 
 /** The crew in one list or, with a `teamSize`, under the name of each team. */
@@ -124,9 +127,10 @@ function CrewList<T extends { readonly teamId?: TeamId }>({
   readonly isSingle?: boolean;
   readonly renderSeat: (member: T) => ReactNode;
 }) {
+  const t = useT();
   if (teamSize === null) {
     return (
-      <ul className={`crew-list ${isSingle ? 'is-single' : ''}`} aria-label="Navegantes">
+      <ul className={`crew-list ${isSingle ? 'is-single' : ''}`} aria-label={t.menu.navigators}>
         {members.map(renderSeat)}
       </ul>
     );
@@ -145,7 +149,7 @@ function CrewList<T extends { readonly teamId?: TeamId }>({
             <h3>
               {TEAMS[teamId].name}
               <small>
-                {team.length} de {teamSize}
+                {t.menu.ofTeam(team.length, teamSize)}
               </small>
             </h3>
             <ul className="crew-list is-single" aria-label={TEAMS[teamId].name}>
@@ -169,8 +173,9 @@ function SwapTeamButton({
   readonly disabled?: boolean;
   readonly onSwap: (teamId: TeamId) => void;
 }) {
+  const t = useT();
   const target = getOtherTeam(teamId);
-  const label = `Pasar a ${name} al ${TEAMS[target].name}`;
+  const label = t.menu.moveTeam(name, TEAMS[target].name);
   return (
     <button
       type="button"
@@ -229,6 +234,7 @@ function LocalSetup({
   readonly onBack: () => void;
   readonly onStart: (players: readonly PlayerConfig[], options: GameOptions) => void;
 }) {
+  const t = useT();
   const vsBots = mode === 'vs_bots';
   const [seats, setSeats] = useState<SeatCount>(4);
   const [botLevel, setBotLevel] = useState<BotLevel>('navigator');
@@ -277,7 +283,7 @@ function LocalSetup({
         const name = seat.name.trim();
         return vsBots && idx > 0
           ? { ...seat, name: `${name || `Bot ${idx}`} (IA)`, isBot: true, botLevel }
-          : { ...seat, name: name || `Navegante ${idx + 1}`, isBot: false };
+          : { ...seat, name: name || t.menu.numbered(idx + 1), isBot: false };
       }),
       options,
     );
@@ -285,20 +291,20 @@ function LocalSetup({
 
   return (
     <Panel
-      title={vsBots ? 'Contra la IA' : 'Pasa y juega'}
+      title={vsBots ? t.menu.vsBots : t.menu.passPlay}
       onBack={onBack}
-      backLabel="Volver al menú"
+      backLabel={t.menu.backToMenu}
       sound={sound}
       footer={
         <button type="button" className="primary-cta-btn cta-roll" onClick={start}>
-          Zarpar
+          {t.menu.setSail}
         </button>
       }
     >
-      <Choice label="Tripulación" options={SEAT_OPTIONS} value={seats} onChange={changeSeats} />
+      <Choice label={t.menu.crew} options={SEAT_OPTIONS} value={seats} onChange={changeSeats} />
       {vsBots && (
         <Choice
-          label="Dificultad de la IA"
+          label={t.menu.aiLevel}
           options={BOT_LEVELS.map((level) => ({ value: level, ...BOT_LEVEL_LABELS[level] }))}
           value={botLevel}
           onChange={setBotLevel}
@@ -322,12 +328,12 @@ function LocalSetup({
               value={seat.name}
               onFocus={() => setSelectedSeat(idx)}
               onChange={(e) => updateSeat(idx, { name: e.target.value })}
-              placeholder={`Navegante ${idx + 1}`}
-              aria-label={vsBots && idx > 0 ? `Nombre de la IA ${idx}` : `Nombre del navegante ${idx + 1}`}
+              placeholder={t.menu.numbered(idx + 1)}
+              aria-label={vsBots && idx > 0 ? t.menu.aiName(idx) : t.menu.humanName(idx + 1)}
             />
             {isAlliance && (
               <SwapTeamButton
-                name={seat.name.trim() || `Navegante ${idx + 1}`}
+                name={seat.name.trim() || t.menu.numbered(idx + 1)}
                 teamId={teamId}
                 onSwap={() => swapTeam(idx)}
               />
@@ -336,7 +342,7 @@ function LocalSetup({
               type="button"
               className="crew-captain"
               aria-pressed={idx === activeSeat}
-              aria-label={`Elegir Capitán de ${seat.name || `Navegante ${idx + 1}`}: ${getCaptainDef(seat.captainId).name}`}
+              aria-label={t.menu.chooseCaptain(seat.name || t.menu.numbered(idx + 1), getCaptainDef(seat.captainId).name)}
               onClick={() => {
                 playUiTap();
                 setSelectedSeat(idx);
@@ -349,7 +355,7 @@ function LocalSetup({
       />
 
       <CaptainPicker
-        label={`Capitán de ${selected.name.trim() || `Navegante ${activeSeat + 1}`}`}
+        label={t.menu.captainOf(selected.name.trim() || t.menu.numberedActive(activeSeat + 1))}
         value={selected.captainId}
         onChange={(captainId) => updateSeat(activeSeat, { captainId })}
       />
@@ -368,6 +374,7 @@ function OnlineSetup({
   readonly inviteCode: string | null;
   readonly onBack: () => void;
 }) {
+  const t = useT();
   const hasNetwork = useHasNetwork();
   const [tab, setTab] = useState<'create' | 'join'>(inviteCode ? 'join' : 'create');
   const [seats, setSeats] = useState<SeatCount>(4);
@@ -398,13 +405,13 @@ function OnlineSetup({
     <Panel
       title="Online"
       onBack={onBack}
-      backLabel="Volver al menú"
+      backLabel={t.menu.backToMenu}
       sound={sound}
       footer={
         <>
           {mp.error && (
             <div className="error-banner" role="alert">
-              {mp.error}
+              {localizeMessage(mp.error)}
             </div>
           )}
           <button
@@ -413,7 +420,7 @@ function OnlineSetup({
             disabled={tab === 'create' ? mp.connecting : !canJoin}
             onClick={submit}
           >
-            {mp.connecting ? 'Conectando…' : tab === 'create' ? 'Crear sala' : 'Unirme a la sala'}
+            {mp.connecting ? t.menu.connecting : tab === 'create' ? t.menu.createRoom : t.menu.joinRoom}
           </button>
         </>
       }
@@ -421,33 +428,33 @@ function OnlineSetup({
       <ConnectionStatus status={mp.status} onRetry={() => ignoreRejection(connect())} />
       {!hasNetwork && (
         <p className="setup-note">
-          No tienes conexión a internet. Mientras tanto puedes jugar contra la IA o en «Pasa y juega».
+          {t.menu.noNetwork}
         </p>
       )}
       {inviteCode && (
         <p className="setup-note">
-          Te han invitado a la sala {inviteCode}. Elige nombre y Capitán, y únete.
+          {t.menu.invited(inviteCode)}
         </p>
       )}
 
       <Choice
-        label="Sala"
+        label={t.menu.room}
         options={[
-          { value: 'create', title: 'Crear', hint: 'Invita con un código' },
-          { value: 'join', title: 'Unirme', hint: 'Ya tengo un código' },
+          { value: 'create', title: t.menu.create, hint: t.menu.createHint },
+          { value: 'join', title: t.menu.join, hint: t.menu.joinHint },
         ]}
         value={tab}
         onChange={setTab}
       />
 
       <label className="menu-field">
-        <span className="trade-label">Tu nombre</span>
-        <input type="text" maxLength={16} value={name} onChange={(e) => setName(e.target.value)} placeholder="Navegante" />
+        <span className="trade-label">{t.menu.yourName}</span>
+        <input type="text" maxLength={16} value={name} onChange={(e) => setName(e.target.value)} placeholder={t.menu.navigator} />
       </label>
 
       {tab === 'create' ? (
         <>
-          <Choice label="Tripulación" options={SEAT_OPTIONS} value={seats} onChange={setSeats} />
+          <Choice label={t.menu.crew} options={SEAT_OPTIONS} value={seats} onChange={setSeats} />
           <GameOptionsPicker
             withTurnLimit
             crewSize={seats}
@@ -455,12 +462,12 @@ function OnlineSetup({
             onChange={setOptions}
           />
           <p className="setup-note">
-            Dentro de la sala podrás cubrir los puestos libres con navegantes de la IA.
+            {t.menu.fillSeats}
           </p>
         </>
       ) : (
         <label className="menu-field">
-          <span className="trade-label">Código de la sala</span>
+          <span className="trade-label">{t.menu.roomCode}</span>
           <input
             type="text"
             className="menu-code"
@@ -475,7 +482,7 @@ function OnlineSetup({
         </label>
       )}
 
-      <CaptainPicker label="Tu Capitán" value={captainId} onChange={setCaptainId} />
+      <CaptainPicker label={t.menu.yourCaptain} value={captainId} onChange={setCaptainId} />
     </Panel>
   );
 }
@@ -489,6 +496,7 @@ function OnlineLobby({
   readonly sound: ReactNode;
   readonly room: NonNullable<Multiplayer['room']>;
 }) {
+  const t = useT();
   const isHost = room.hostPlayerId === mp.playerId;
   const me = room.players.find((p) => p.id === mp.playerId);
   const isReady = me?.ready === true;
@@ -499,24 +507,24 @@ function OnlineLobby({
   const teamProblem = !isAlliance
     ? null
     : hasFreeSeat
-      ? `Faltan navegantes: ${room.players.length} de ${room.maxPlayers}`
+      ? t.menu.missing(room.players.length, room.maxPlayers)
       : areTeamsEven(room.players)
         ? null
-        : 'Iguala los dos equipos';
+        : t.menu.evenTeams;
   const canStart = hasCrew && unreadyCount === 0 && teamProblem === null;
   const [botLevel, setBotLevel] = useState<BotLevel>('navigator');
 
   return (
     <Panel
-      title={`Sala ${room.code}`}
+      title={t.menu.roomTitle(room.code)}
       onBack={mp.leaveRoom}
-      backLabel="Salir de la sala"
+      backLabel={t.menu.leaveRoom}
       sound={sound}
       footer={
         <>
           {mp.error && (
             <div className="error-banner" role="alert">
-              {mp.error}
+              {localizeMessage(mp.error)}
             </div>
           )}
           {isHost ? (
@@ -527,12 +535,12 @@ function OnlineLobby({
               onClick={() => ignoreRejection(mp.startGame())}
             >
               {!hasCrew
-                ? 'Falta al menos 1 participante'
+                ? t.menu.needOne
                 : canStart
-                  ? 'Iniciar partida'
+                  ? t.menu.startMatch
                   : teamProblem !== null
                     ? teamProblem
-                    : `Falta que ${unreadyCount === 1 ? '1 navegante confirme' : `${unreadyCount} navegantes confirmen`}`}
+                    : t.menu.waitingFor(unreadyCount === 1 ? t.menu.oneUnready : t.menu.unready(unreadyCount))}
             </button>
           ) : (
             <button
@@ -545,7 +553,7 @@ function OnlineLobby({
                 ignoreRejection(mp.setReady(!isReady));
               }}
             >
-              {isReady ? 'Cancelar' : 'Estoy listo'}
+              {isReady ? t.menu.cancel : t.menu.iAmReady}
             </button>
           )}
         </>
@@ -554,8 +562,8 @@ function OnlineLobby({
       <ConnectionStatus status={mp.status} />
       {hasFreeSeat && <InviteButton code={room.code} />}
       <p className="setup-note">
-        A bordo: {room.players.length} de {room.maxPlayers}.
-        {!isHost && isReady && ' Listo: el anfitrión iniciará la partida.'}
+        {t.menu.aboard(room.players.length, room.maxPlayers)}
+        {!isHost && isReady && t.menu.readyNote}
       </p>
 
       <CrewList
@@ -566,14 +574,14 @@ function OnlineLobby({
           <li key={p.id} className={`crew-seat ${p.id === mp.playerId ? 'is-active' : ''}`}>
             <span className="start-player-dot" style={{ backgroundColor: p.color }} aria-hidden="true" />
             <span className="crew-name">
-              <strong>{p.name}</strong>
+              <strong>{showName(p.name)}</strong>
               <small>
                 {[
                   getCaptainDef(p.captainId).name,
                   p.isBot && p.botLevel && BOT_LEVEL_LABELS[p.botLevel].title,
-                  p.isHost && 'anfitrión',
-                  p.id === mp.playerId && 'tú',
-                  !p.connected && 'sin conexión',
+                  p.isHost && t.menu.host,
+                  p.id === mp.playerId && t.menu.you,
+                  !p.connected && t.menu.offline,
                 ]
                   .filter(Boolean)
                   .join(' · ')}
@@ -582,13 +590,13 @@ function OnlineLobby({
             {!p.isHost && (
               <span className={`ready-tag ${p.ready ? 'is-ready' : ''}`}>
                 <GameIcon name={p.ready ? 'check' : 'hourglass'} size={13} />
-                {p.ready ? 'Listo' : 'Pendiente'}
+                {p.ready ? t.menu.ready : t.menu.pending}
               </span>
             )}
             <CaptainEmblem captainId={p.captainId} size={22} />
             {isAlliance && p.teamId && (isHost || p.id === mp.playerId) && (
               <SwapTeamButton
-                name={p.name}
+                name={showName(p.name)}
                 teamId={p.teamId}
                 disabled={!mp.connected}
                 onSwap={(teamId) => ignoreRejection(mp.selectTeam(teamId, p.id))}
@@ -598,7 +606,7 @@ function OnlineLobby({
               <button
                 type="button"
                 className="crew-captain"
-                aria-label={`Retirar a ${p.name} de la sala`}
+                aria-label={t.menu.removeSeat(showName(p.name))}
                 disabled={!mp.connected}
                 onClick={() => {
                   playUiTap();
@@ -615,7 +623,7 @@ function OnlineLobby({
       {isHost && hasFreeSeat && (
         <div className="add-bot">
           <Choice
-            label="Cubrir un puesto con la IA"
+            label={t.menu.fillSeat}
             options={BOT_LEVELS.map((level) => ({ value: level, ...BOT_LEVEL_LABELS[level] }))}
             value={botLevel}
             onChange={setBotLevel}
@@ -630,7 +638,7 @@ function OnlineLobby({
             }}
           >
             <GameIcon name="helm" size={16} />
-            Añadir {BOT_LEVEL_LABELS[botLevel].title}
+            {t.menu.add(BOT_LEVEL_LABELS[botLevel].title)}
           </button>
         </div>
       )}
@@ -646,7 +654,7 @@ function OnlineLobby({
 
       {me && (
         <CaptainPicker
-          label="Tu Capitán"
+          label={t.menu.yourCaptain}
           value={me.captainId}
           onChange={(captainId) => ignoreRejection(mp.selectCaptain(captainId))}
         />
@@ -665,20 +673,21 @@ function ResumePanel({
   readonly sound: ReactNode;
   readonly onCancel: () => void;
 }) {
+  const t = useT();
   return (
     <Panel
-      title={`Sala ${mp.savedSession?.roomCode ?? ''}`}
+      title={t.menu.resumeTitle(mp.savedSession?.roomCode ?? '')}
       onBack={onCancel}
-      backLabel="Cancelar y volver al menú"
+      backLabel={t.menu.cancelToMenu}
       sound={sound}
       footer={
         <button type="button" className="primary-cta-btn cta-waiting" onClick={onCancel}>
-          Ir al menú
+          {t.menu.goToMenu}
         </button>
       }
     >
       <p className="setup-note">
-        Recuperando tu puesto{mp.savedSession ? ` como ${mp.savedSession.playerName}` : ''}…
+        {t.menu.resuming}{mp.savedSession ? t.menu.resumingAs(mp.savedSession.playerName) : ''}…
       </p>
       <ConnectionStatus status={mp.status} />
     </Panel>
@@ -708,6 +717,7 @@ export function StartScreen({
   readonly inviteCode: string | null;
   readonly onInviteDismissed: () => void;
 }) {
+  const t = useT();
   const hasNetwork = useHasNetwork();
   const isUpdateReady = useUpdateReady();
   const [view, setView] = useState<View>(inviteCode ? 'online' : 'menu');
@@ -749,14 +759,17 @@ export function StartScreen({
   } else {
     content = (
       <div className="main-menu">
+        <div className="menu-language">
+          <LanguageToggle />
+        </div>
         <div className="menu-sound">{sound}</div>
         <h1 className="menu-title">
           <KharosMark size={84} className="menu-mark" />
           <span>Kharos</span>
           <span className="sr-only">: </span>
-          <small>Islas de Obsidiana</small>
+          <small>{t.menu.subtitle}</small>
         </h1>
-        <nav className="brass-panel menu-panel" aria-label="Menú principal">
+        <nav className="brass-panel menu-panel" aria-label={t.menu.label}>
           {mp.savedSession && (
             <button
               type="button"
@@ -769,8 +782,8 @@ export function StartScreen({
             >
               <GameIcon name="anchor" size={24} />
               <span>
-                <strong>Volver a la sala {mp.savedSession.roomCode}</strong>
-                <small>Como {mp.savedSession.playerName}</small>
+                <strong>{t.menu.backToRoom(mp.savedSession.roomCode)}</strong>
+                <small>{t.menu.as(mp.savedSession.playerName)}</small>
               </span>
             </button>
           )}
@@ -778,8 +791,8 @@ export function StartScreen({
             <button type="button" className="menu-entry is-resume" onClick={applyUpdate}>
               <GameIcon name="spark" size={24} />
               <span>
-                <strong>Nueva versión disponible</strong>
-                <small>Toca para actualizar</small>
+                <strong>{t.menu.update}</strong>
+                <small>{t.menu.updateHint}</small>
               </span>
             </button>
           )}
@@ -793,8 +806,8 @@ export function StartScreen({
           >
             <GameIcon name="volcano" size={24} />
             <span>
-              <strong>Campaña</strong>
-              <small>La Travesía de Obsidiana, en seis capítulos</small>
+              <strong>{t.menu.campaign}</strong>
+              <small>{t.menu.campaignHint}</small>
             </span>
           </button>
           {MENU_ENTRIES.map((entry) => (
@@ -802,7 +815,7 @@ export function StartScreen({
               <GameIcon name={entry.icon} size={24} />
               <span>
                 <strong>{entry.title}</strong>
-                <small>{entry.view === 'online' && !hasNetwork ? 'Necesita conexión a internet' : entry.hint}</small>
+                <small>{entry.view === 'online' && !hasNetwork ? t.menu.needsNetwork : entry.hint}</small>
               </span>
             </button>
           ))}
@@ -816,8 +829,8 @@ export function StartScreen({
           >
             <GameIcon name="lantern" size={24} />
             <span>
-              <strong>Partida guiada</strong>
-              <small>Aprende en tres pasos sobre el tablero</small>
+              <strong>{t.menu.guided}</strong>
+              <small>{t.menu.guidedHint}</small>
             </span>
           </button>
           <button
@@ -830,13 +843,13 @@ export function StartScreen({
           >
             <GameIcon name="book" size={24} />
             <span>
-              <strong>Cómo jugar</strong>
-              <small>Las reglas en cinco pestañas</small>
+              <strong>{t.menu.howTo}</strong>
+              <small>{t.menu.howToHint}</small>
             </span>
           </button>
           {mp.error && (
             <div className="error-banner" role="alert">
-              {mp.error}
+              {localizeMessage(mp.error)}
             </div>
           )}
           <PlayerStatsStrip key={`${isTrophiesOpen}`} onOpenTrophies={() => setIsTrophiesOpen(true)} />

@@ -1,7 +1,6 @@
 import type { TutorialHint } from '../../utils/tutorial.ts';
 import { GameIcon } from './GameIcons.tsx';
-
-const MILESTONES = ['Puerto y camino', 'Dados y construir', 'Corsario'] as const;
+import { useT } from '../../i18n/index.ts';
 
 /** Strip between the scoreboard and the sea: it never covers the board it talks about. */
 export function TutorialCoach({
@@ -13,11 +12,12 @@ export function TutorialCoach({
   readonly onContinue: () => void;
   readonly onExit: () => void;
 }) {
+  const t = useT();
   const isDone = hint.milestone === 4;
   return (
-    <section className="tutorial-coach" aria-label="Partida guiada">
+    <section className="tutorial-coach" aria-label={t.coach.label}>
       <ol className="tutorial-steps">
-        {MILESTONES.map((label, idx) => {
+        {t.milestones.map((label, idx) => {
           const step = idx + 1;
           const isPast = step < hint.milestone;
           return (
@@ -35,20 +35,20 @@ export function TutorialCoach({
       <div className="tutorial-body">
         <p role="status">
           <strong>
-            {!isDone && <span className="tutorial-short-step">{hint.milestone} de 3 · </span>}
+            {!isDone && <span className="tutorial-short-step">{t.coach.step(hint.milestone)} </span>}
             {hint.title}
           </strong>
           {hint.text}
-          {isDone && ' Al ser de práctica, no cuenta para tus estadísticas ni medallas.'}
+          {isDone && t.coach.practice}
         </p>
         <div className="tutorial-actions">
           {isDone && (
             <button type="button" className="is-main" onClick={onContinue}>
-              Seguir
+              {t.coach.goOn}
             </button>
           )}
           <button type="button" onClick={onExit}>
-            {isDone ? 'Menú' : 'Salir'}
+            {isDone ? t.coach.menu : t.coach.leave}
           </button>
         </div>
       </div>

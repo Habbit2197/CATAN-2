@@ -6,6 +6,7 @@ import { readCampaignProgress } from '../../utils/campaignProgress.ts';
 import { playUiTap } from '../../utils/soundEffects.ts';
 import { GameIcon } from './GameIcons.tsx';
 import type { GameIconName } from './GameIcons.tsx';
+import { getT, useT } from '../../i18n/index.ts';
 
 const OPTIONS: readonly {
   readonly id: Ambience;
@@ -13,12 +14,13 @@ const OPTIONS: readonly {
   readonly name: string;
   readonly hint: string;
 }[] = [
-  { id: 'day', icon: 'sun', name: 'Día en el Archipiélago', hint: 'Mar turquesa y luz de mediodía.' },
-  { id: 'night', icon: 'moon', name: 'Noche de Obsidiana', hint: 'Mar profundo, antorchas en las losetas y ventanas encendidas.' },
+  { id: 'day', icon: 'sun', get name() { return getT().ambience.day; }, get hint() { return getT().ambience.dayHint; } },
+  { id: 'night', icon: 'moon', get name() { return getT().ambience.night; }, get hint() { return getT().ambience.nightHint; } },
 ];
 
 /** Light over the board, on this device only. Night has to be won in the campaign. */
 export function AmbienceSheet({ onClose }: { readonly onClose: () => void }) {
+  const t = useT();
   const current = useAmbience();
   const [progress] = useState(readCampaignProgress);
   const isNightOpen = isCampaignComplete(progress);
@@ -41,8 +43,8 @@ export function AmbienceSheet({ onClose }: { readonly onClose: () => void }) {
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
-          <h2 id="ambience-title">Ambiente</h2>
-          <button type="button" className="log-close-btn" autoFocus onClick={onClose} aria-label="Cerrar ambiente">
+          <h2 id="ambience-title">{t.ambience.title}</h2>
+          <button type="button" className="log-close-btn" autoFocus onClick={onClose} aria-label={t.ambience.close}>
             <GameIcon name="close" size={16} />
           </button>
         </div>
@@ -67,7 +69,7 @@ export function AmbienceSheet({ onClose }: { readonly onClose: () => void }) {
                   <strong>{name}</strong>
                   <small>
                     {isLocked
-                      ? `Completa la Campaña para desbloquearla: llevas ${countCompletedChapters(progress)} de ${CAMPAIGN_CHAPTERS.length} capítulos.`
+                      ? t.ambience.locked(countCompletedChapters(progress), CAMPAIGN_CHAPTERS.length)
                       : hint}
                   </small>
                 </span>

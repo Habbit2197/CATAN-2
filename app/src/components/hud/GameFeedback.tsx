@@ -5,6 +5,8 @@ import { ResourceIcon } from '../ResourceIcon.tsx';
 import type { BotActivity } from './botActivity.ts';
 import { GameIcon, getLogIcon } from './GameIcons.tsx';
 import type { GameIconName } from './GameIcons.tsx';
+import { useT } from '../../i18n/index.ts';
+import { localizeMessage } from '../../i18n/messages.ts';
 
 /* -------------------------------------------------------------------------- */
 /* Event toasts (captain abilities, titles, errors)                           */
@@ -199,17 +201,18 @@ export function LogTicker({
   readonly logs: readonly TurnLogEntry[];
   readonly onOpen: () => void;
 }) {
+  const t = useT();
   const latest = logs.slice(0, 6);
   if (latest.length === 0) return null;
   return (
-    <button type="button" className="log-ticker" onClick={onOpen} aria-label="Abrir bitácora completa">
+    <button type="button" className="log-ticker" onClick={onOpen} aria-label={t.feedback.openLog}>
       {latest.map((entry, idx) => (
         <span key={entry.id} className={`log-ticker-row ${idx === 0 ? 'is-latest' : ''}`}>
           <span className="log-icon" style={{ color: entry.playerColor }}>
             <GameIcon name={getLogIcon(entry.message)} size={13} />
           </span>
           <span className="log-ticker-text">
-            <strong>{entry.playerName.replace(' (IA)', '')}</strong> {entry.message}
+            <strong>{entry.playerName.replace(' (IA)', '')}</strong> {localizeMessage(entry.message)}
           </span>
         </span>
       ))}

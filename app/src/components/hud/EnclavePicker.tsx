@@ -2,7 +2,6 @@ import { useEffect } from 'react';
 import { getActivePlayer } from '../../core/gameEngine.ts';
 import {
   ENCLAVE_TYPES,
-  ENCLAVES,
   hasEnclave,
   isCoastalHex,
   isHexFortified,
@@ -10,29 +9,32 @@ import {
 import type { EnclaveType, GameState } from '../../core/types.ts';
 import { Enclave3D } from '../board/BoardPieces.tsx';
 import { GameIcon } from './GameIcons.tsx';
+import { ENCLAVES } from '../../i18n/game.ts';
+import { getT, useT } from '../../i18n/index.ts';
 
 /** What the enclave would do on that very port, so that the spot weighs in the choice. */
 function describeSite(state: GameState, vertexId: string, enclave: EnclaveType): string {
+  const t = getT();
   const playerId = getActivePlayer(state).id;
   const hexIds = (state.board.verticesById[vertexId]?.adjacentHexIds ?? []).filter(
     (id) => !state.board.hexesById[id].isSea,
   );
-  const tiles = (count: number) => (count === 1 ? '1 loseta' : `${count} losetas`);
+  const tiles = (count: number) => (count === 1 ? t.enclavePicker.oneTile : t.enclavePicker.tiles(count));
   switch (enclave) {
     case 'market':
-      return hasEnclave(state, playerId, 'market') ? 'Ya tienes una: otra no mejora el cambio' : 'Vale para toda la partida';
+      return hasEnclave(state, playerId, 'market') ? t.enclavePicker.marketAgain : t.enclavePicker.market;
     case 'fortress': {
       const open = hexIds.filter((id) => !isHexFortified(state, id)).length;
-      return open === 0 ? 'Aquí ya está todo protegido' : `Aquí protege ${tiles(open)}`;
+      return open === 0 ? t.enclavePicker.fortressNone : t.enclavePicker.fortress(tiles(open));
     }
     case 'shipyard': {
       const coast = hexIds.filter(
         (id) => isCoastalHex(state.board, id) && state.board.hexesById[id].numberToken !== null,
       ).length;
-      if (coast > 0) return `Aquí mejora ${tiles(coast)}`;
+      if (coast > 0) return t.enclavePicker.shipyard(tiles(coast));
       return hasEnclave(state, playerId, 'shipyard')
-        ? 'Aquí no hay costa: no aportaría nada'
-        : 'Aquí no hay costa: solo abarata rutas';
+        ? t.enclavePicker.shipyardNone
+        : t.enclavePicker.shipyardRoutes;
     }
   }
 }
@@ -51,6 +53,7 @@ export function EnclavePicker({
   readonly onChoose: (enclave: EnclaveType) => void;
   readonly onCancel: () => void;
 }) {
+  const t = useT();
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onCancel();
@@ -62,8 +65,8 @@ export function EnclavePicker({
   return (
     <section className="enclave-picker" role="dialog" aria-labelledby="enclave-picker-title">
       <div className="modal-header">
-        <h2 id="enclave-picker-title">Especializa tu ciudadela</h2>
-        <button type="button" className="log-close-btn" onClick={onCancel} aria-label="Cancelar mejora">
+        <h2 id="enclave-picker-title">{t.enclavePicker.title}</h2>
+        <button type="button" className="log-close-btn" onClick={onCancel} aria-label={t.enclavePicker.cancel}>
           <GameIcon name="close" size={16} />
         </button>
       </div>

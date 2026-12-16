@@ -3,17 +3,20 @@ import { createPortal } from 'react-dom';
 import { GameCard } from '../GameCard.tsx';
 import type { ManeuverKind } from '../GameCard.tsx';
 import type { PlayedCard, RevealedCardType } from './playedCard.ts';
+import { getT, useT } from '../../i18n/index.ts';
+import { localizeMessage } from '../../i18n/messages.ts';
 
 const REVEAL_MS = 1900;
 
 const FACES: Readonly<Record<RevealedCardType, { readonly kind: ManeuverKind; readonly name: string }>> = {
-  knight: { kind: 'corsair', name: 'Vigía' },
-  monopoly: { kind: 'monopoly', name: 'Monopolio' },
-  year_of_plenty: { kind: 'chart', name: 'Abundancia' },
+  knight: { kind: 'corsair', get name() { return getT().cards.lookout; } },
+  monopoly: { kind: 'monopoly', get name() { return getT().cards.monopoly; } },
+  year_of_plenty: { kind: 'chart', get name() { return getT().cards.plenty; } },
 };
 
 /** A played card turns over in front of everyone. Render with `key={card.id}`. */
 export function CardReveal({ card, onDone }: { readonly card: PlayedCard; readonly onDone: () => void }) {
+  const t = useT();
   const [isFlipped, setIsFlipped] = useState(false);
   useEffect(() => {
     const flip = window.setTimeout(() => setIsFlipped(true), 220);
@@ -32,9 +35,9 @@ export function CardReveal({ card, onDone }: { readonly card: PlayedCard; readon
       </div>
       <div className="card-reveal-caption" role="status">
         <strong>
-          {card.playerName} juega {face.name}
+          {t.cards.plays(card.playerName, face.name)}
         </strong>
-        {card.detail && <small>{card.detail}</small>}
+        {card.detail && <small>{localizeMessage(card.detail)}</small>}
       </div>
     </div>,
     document.body,

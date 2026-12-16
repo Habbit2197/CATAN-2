@@ -11,6 +11,7 @@ import {
 } from '../../core/gameEngine.ts';
 import type { ResourceCost, TradeRatio } from '../../core/gameEngine.ts';
 import type { GameState, PlayerState, ResourceType } from '../../core/types.ts';
+import { getT } from '../../i18n/index.ts';
 
 export interface QuickTrade {
   readonly give: ResourceType;
@@ -27,16 +28,17 @@ const ORDER: readonly ResourceType[] = ['wood', 'brick', 'sheep', 'wheat', 'ore'
  * same goal.
  */
 export function getQuickTrades(state: GameState, player: PlayerState, limit = 3): QuickTrade[] {
+  const t = getT();
   const ratios = getPlayerTradeRatios(state, player.id);
   const hand = player.resources;
   const goals: { readonly label: string; readonly cost: ResourceCost }[] = [
-    { label: 'Puerto', cost: SETTLEMENT_COST },
+    { label: t.goals.port, cost: SETTLEMENT_COST },
     ...(getLegalCityVertices(state, false).length > 0
-      ? [{ label: 'Ciudadela', cost: getEffectiveCityCost(player) }]
+      ? [{ label: t.goals.citadel, cost: getEffectiveCityCost(player) }]
       : []),
-    { label: 'Ruta', cost: getRoadCost(state, player.id) },
-    ...(getLegalShipEdges(state, false).length > 0 ? [{ label: 'Navío', cost: getShipCost(state, player.id) }] : []),
-    { label: 'Maniobra', cost: MANEUVER_COST },
+    { label: t.goals.route, cost: getRoadCost(state, player.id) },
+    ...(getLegalShipEdges(state, false).length > 0 ? [{ label: t.goals.ship, cost: getShipCost(state, player.id) }] : []),
+    { label: t.goals.maneuver, cost: MANEUVER_COST },
   ];
 
   const results: QuickTrade[] = [];

@@ -222,6 +222,18 @@
   right: 0;
 }
 
+.menu-language {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+.menu-language .language-toggle {
+  background: rgba(24, 16, 10, 0.8);
+  border-color: rgba(201, 162, 83, 0.4);
+  color: var(--parchment);
+}
+
 .menu-sound .top-btn,
 .setup-panel .panel-head .top-btn {
   width: 40px;

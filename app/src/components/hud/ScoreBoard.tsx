@@ -10,11 +10,11 @@ import {
   MAX_ROADS_PER_PLAYER,
   MAX_SETTLEMENTS_PER_PLAYER,
 } from '../../core/gameEngine.ts';
-import { ENCLAVE_TYPES, ENCLAVES } from '../../core/obsidianRules.ts';
-import { TEAMS } from '../../core/teams.ts';
+import { ENCLAVE_TYPES } from '../../core/obsidianRules.ts';
 import type { GameState, PlayerState } from '../../core/types.ts';
-import { getCaptainDef } from '../../core/captains.ts';
 import { GameIcon } from './GameIcons.tsx';
+import { ENCLAVES, TEAMS, getCaptainDef } from '../../i18n/game.ts';
+import { showName, useT } from '../../i18n/index.ts';
 
 /**
  * Compact strip with every navigator: public VP, hand size, route length and
@@ -30,6 +30,7 @@ export function ScoreBoard({
   readonly viewerId: string;
   readonly routeLengths: Readonly<Record<string, number>>;
 }) {
+  const t = useT();
   const [openId, setOpenId] = useState<string | null>(null);
   const activeId = state.players[state.activePlayerIndex]?.id;
   const openPlayer = state.players.find((p) => p.id === openId) ?? null;
@@ -54,33 +55,33 @@ export function ScoreBoard({
         } ${openId === player.id ? 'is-open' : ''}`}
         style={{ '--chip-color': player.color } as React.CSSProperties}
         onClick={() => setOpenId((prev) => (prev === player.id ? null : player.id))}
-        aria-label={`${player.name}: ${player.victoryPoints} puntos de victoria. Toca para ver el desglose.`}
+        aria-label={t.score.chip(showName(player.name), player.victoryPoints)}
       >
         <span className="score-token" aria-hidden="true" />
         <span className="score-name">{player.name.replace(' (IA)', '')}</span>
         <span className="score-vp">{player.victoryPoints}</span>
         <span className="score-stats">
-          <span title="Cartas en mano">
+          <span title={t.score.cards}>
             <GameIcon name="card" size={11} />
             {cards}
           </span>
           <span
             className={hasRoute ? 'is-title' : ''}
-            title={`Ruta continua más larga (${LONGEST_ROAD_MIN_LENGTH}+ para el título)`}
+            title={t.score.route(LONGEST_ROAD_MIN_LENGTH)}
           >
             <GameIcon name="road" size={11} />
             {routeLengths[player.id] ?? 0}
           </span>
           <span
             className={hasArmy ? 'is-title' : ''}
-            title={`Vigías jugados (${LARGEST_ARMY_MIN_KNIGHTS}+ para el título)`}
+            title={t.score.lookouts(LARGEST_ARMY_MIN_KNIGHTS)}
           >
             <GameIcon name="shield" size={11} />
             {player.knightsPlayed}
           </span>
         </span>
         {discardOwed !== undefined && (
-          <span className="score-alert" title="Debe descartar">
+          <span className="score-alert" title={t.score.mustDiscard}>
             −{discardOwed}
           </span>
         )}
@@ -91,19 +92,19 @@ export function ScoreBoard({
   return (
     <div className="scoreboard-wrap">
       {teams.length > 0 ? (
-        <div className={`scoreboard is-alliance ${fleetClass}`} role="group" aria-label="Marcador de equipos">
+        <div className={`scoreboard is-alliance ${fleetClass}`} role="group" aria-label={t.score.teams}>
           {teams.map(({ teamId, points, players }) => (
             <section
               key={teamId}
               className="team-block"
               data-team={teamId}
               style={{ '--team-color': TEAMS[teamId].color } as React.CSSProperties}
-              aria-label={`${TEAMS[teamId].name}: ${points} de ${state.victoryTarget} puntos de victoria`}
+              aria-label={t.score.teamPoints(TEAMS[teamId].name, points, state.victoryTarget)}
             >
               <div className="team-head">
                 <span className="team-name">{TEAMS[teamId].name}</span>
                 <span className="team-points">
-                  <strong>{points}</strong>/{state.victoryTarget} PV
+                  <strong>{points}</strong>/{state.victoryTarget} {t.score.vp}
                 </span>
               </div>
               <div className="team-chips" role="list">
@@ -113,7 +114,7 @@ export function ScoreBoard({
           ))}
         </div>
       ) : (
-        <div className={`scoreboard ${fleetClass}`} role="list" aria-label="Marcador de navegantes">
+        <div className={`scoreboard ${fleetClass}`} role="list" aria-label={t.score.navigators}>
           {state.players.map(renderChip)}
         </div>
       )}
@@ -144,6 +145,7 @@ function VpBreakdownPopover({
   readonly routeLength: number;
   readonly onClose: () => void;
 }) {
+  const t = useT();
   const breakdown = getVictoryPointBreakdown(state, player.id);
   const pieces = getPlayerPieceCounts(state, player.id);
   const captain = getCaptainDef(player.captainId);
@@ -156,31 +158,31 @@ function VpBreakdownPopover({
   const hiddenUnknown = !isViewer && (player.publicManeuverCount ?? 0) > 0;
 
   const rows: readonly { readonly label: string; readonly value: number; readonly detail: string }[] = [
-    { label: 'Puertos', value: breakdown.settlements, detail: `${pieces.settlements} × 1 PV` },
-    { label: 'Ciudadelas', value: breakdown.cities, detail: enclaves.length > 0 ? enclaves.join(', ') : `${pieces.cities} × 2 PV` },
+    { label: t.score.ports, value: breakdown.settlements, detail: t.score.portsDetail(pieces.settlements) },
+    { label: t.score.citadels, value: breakdown.cities, detail: enclaves.length > 0 ? enclaves.join(', ') : t.score.citadelsDetail(pieces.cities) },
     {
-      label: 'Gran Ruta Comercial',
+      label: t.score.tradeRoute,
       value: breakdown.longestRoad,
-      detail: state.longestRoadOwnerId === player.id ? `${state.longestRoadLength} tramos` : `${routeLength} tramos`,
+      detail: state.longestRoadOwnerId === player.id ? t.score.stretches(state.longestRoadLength) : t.score.ownStretches(routeLength),
     },
     {
-      label: 'Mayor Ejército (Gran Vigía)',
+      label: t.score.army,
       value: breakdown.largestArmy,
-      detail: `${player.knightsPlayed} vigías`,
+      detail: t.score.lookoutCount(player.knightsPlayed),
     },
   ];
 
   return (
-    <div className="vp-popover" role="dialog" aria-label={`Desglose de ${player.name}`} onClick={onClose}>
+    <div className="vp-popover" role="dialog" aria-label={t.score.breakdown(showName(player.name))} onClick={onClose}>
       <div className="vp-popover-head">
         <span className="score-token" style={{ '--chip-color': player.color } as React.CSSProperties} />
         <div>
-          <strong>{player.name}</strong>
+          <strong>{showName(player.name)}</strong>
           <small style={{ color: captain.accentColor }}>{captain.name}</small>
         </div>
         <span className="vp-popover-total">
           {isViewer ? breakdown.total : player.victoryPoints}
-          <small>{player.teamId ? ' PV' : `/${state.victoryTarget}`}</small>
+          <small>{player.teamId ? t.score.vpSuffix : `/${state.victoryTarget}`}</small>
         </span>
       </div>
       <ul className="vp-popover-rows">
@@ -192,8 +194,8 @@ function VpBreakdownPopover({
           </li>
         ))}
         <li className={breakdown.hiddenCards > 0 ? 'has-points' : ''}>
-          <span>Gran Expedición (cartas)</span>
-          <small>{isViewer ? 'ocultas a los rivales' : hiddenUnknown ? 'posibles cartas ocultas' : 'ninguna revelada'}</small>
+          <span>{t.score.expedition}</span>
+          <small>{isViewer ? t.score.hidden : hiddenUnknown ? t.score.maybeHidden : t.score.noneShown}</small>
           <strong>{isViewer && breakdown.hiddenCards > 0 ? `+${breakdown.hiddenCards}` : hiddenUnknown ? '?' : '—'}</strong>
         </li>
       </ul>
@@ -207,7 +209,7 @@ function VpBreakdownPopover({
         <span>
           <GameIcon name="citadel" size={12} /> {pieces.citiesLeft}/{MAX_CITIES_PER_PLAYER}
         </span>
-        <small>piezas en reserva</small>
+        <small>{t.score.reserve}</small>
       </div>
     </div>
   );

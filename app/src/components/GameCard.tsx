@@ -1,12 +1,13 @@
 import parchmentGrain from '../assets/parchment-grain.svg';
 import { useId } from 'react';
 import type { CSSProperties, PointerEvent } from 'react';
-import { getCaptainDef } from '../core/captains.ts';
 import type { CaptainId } from '../core/captains.ts';
 import type { ResourceType } from '../core/types.ts';
 import { CaptainEmblem } from './CaptainEmblem.tsx';
 import { ResourceIcon } from './ResourceIcon.tsx';
 import { RESOURCE_META } from './resourceMeta.ts';
+import { getCaptainDef } from '../i18n/game.ts';
+import { getT, useT, withoutArticle } from '../i18n/index.ts';
 
 export type CostCardType = 'route' | 'port' | 'citadel' | 'maneuver';
 export type ManeuverKind = 'corsair' | 'tradewind' | 'chart' | 'monopoly' | 'expedition';
@@ -66,8 +67,8 @@ interface CostCardInfo {
 
 const COST_CARD_INFO: Readonly<Record<CostCardType, CostCardInfo>> = {
   route: {
-    title: 'Ruta Marítima',
-    subtitle: 'Conexión naval',
+    get title() { return getT().gameCard.route; },
+    get subtitle() { return getT().gameCard.routeSub; },
     accent: '#38bdf8',
     bgTop: '#0f3b5c',
     bgBottom: '#082036',
@@ -77,8 +78,8 @@ const COST_CARD_INFO: Readonly<Record<CostCardType, CostCardInfo>> = {
     ],
   },
   port: {
-    title: 'Puerto',
-    subtitle: '+1 PV · Enclave',
+    get title() { return getT().gameCard.port; },
+    get subtitle() { return getT().gameCard.portSub; },
     accent: '#fbbf24',
     bgTop: '#145348',
     bgBottom: '#0a2e28',
@@ -90,8 +91,8 @@ const COST_CARD_INFO: Readonly<Record<CostCardType, CostCardInfo>> = {
     ],
   },
   citadel: {
-    title: 'Ciudadela',
-    subtitle: '+1 PV · Doble prod.',
+    get title() { return getT().gameCard.citadel; },
+    get subtitle() { return getT().gameCard.citadelSub; },
     accent: '#c4b5fd',
     bgTop: '#3b245e',
     bgBottom: '#1c1233',
@@ -101,8 +102,8 @@ const COST_CARD_INFO: Readonly<Record<CostCardType, CostCardInfo>> = {
     ],
   },
   maneuver: {
-    title: 'Maniobra',
-    subtitle: 'Carta táctica',
+    get title() { return getT().gameCard.maneuver; },
+    get subtitle() { return getT().gameCard.maneuverSub; },
     accent: '#fda4af',
     bgTop: '#581c38',
     bgBottom: '#2d0c1c',
@@ -127,37 +128,37 @@ const MANEUVER_INFO: Readonly<
   >
 > = {
   corsair: {
-    title: 'Corsario Aliado',
-    tag: 'Flota',
-    effectLines: ['Desplaza al Corsario a otro', 'hexágono y toma 1 carta.'],
+    get title() { return getT().gameCard.corsair; },
+    get tag() { return getT().gameCard.corsairTag; },
+    get effectLines() { return getT().maneuverEffects.corsair; },
     bgTop: '#4c1d24',
     bgBottom: '#1f0b10',
   },
   tradewind: {
-    title: 'Vientos Alisios',
-    tag: 'Navegación',
-    effectLines: ['Traza 2 Rutas Marítimas', 'sin coste de materiales.'],
+    get title() { return getT().gameCard.tradewind; },
+    get tag() { return getT().gameCard.tradewindTag; },
+    get effectLines() { return getT().maneuverEffects.tradewind; },
     bgTop: '#0f4c5c',
     bgBottom: '#07222b',
   },
   chart: {
-    title: 'Carta Náutica',
-    tag: 'Comercio',
-    effectLines: ['Toma 2 recursos de la', 'reserva del archipiélago.'],
+    get title() { return getT().gameCard.chart; },
+    get tag() { return getT().gameCard.tradeTag; },
+    get effectLines() { return getT().maneuverEffects.chart; },
     bgTop: '#164e3f',
     bgBottom: '#09241d',
   },
   monopoly: {
-    title: 'Monopolio',
-    tag: 'Comercio',
-    effectLines: ['Reúne todas las cartas', 'de un recurso que elijas.'],
+    get title() { return getT().gameCard.monopoly; },
+    get tag() { return getT().gameCard.tradeTag; },
+    get effectLines() { return getT().maneuverEffects.monopoly; },
     bgTop: '#5a3d12',
     bgBottom: '#2a1b07',
   },
   expedition: {
-    title: 'Gran Expedición',
-    tag: '+1 PV',
-    effectLines: ['Prestigio naval secreto', '(+1 Punto de Victoria).'],
+    get title() { return getT().gameCard.expedition; },
+    get tag() { return getT().gameCard.expeditionTag; },
+    get effectLines() { return getT().maneuverEffects.expedition; },
     bgTop: '#4c3219',
     bgBottom: '#231509',
   },
@@ -822,7 +823,7 @@ function CaptainCard(props: CaptainCardProps) {
         fontSize={isFull ? 17 : 23}
         fontWeight="700"
       >
-        {isFull ? captain.name : captain.name.replace(/^(La|El) /, '')}
+        {isFull ? captain.name : withoutArticle(captain.name)}
       </text>
 
       {/* Burin rays behind the medallion */}
@@ -897,6 +898,7 @@ function CaptainCard(props: CaptainCardProps) {
 }
 
 export function GameCard(props: GameCardProps) {
+  const t = useT();
   const uid = useId();
 
   if (props.variant === 'captain') {
@@ -918,9 +920,7 @@ export function GameCard(props: GameCardProps) {
         style={props.style}
         onClick={props.onClick}
         aria-pressed={flipped}
-        aria-label={`Carta de Maniobra ${MANEUVER_INFO[kind].title}${
-          flipped ? ' (anverso)' : ' (dorso)'
-        }`}
+        aria-label={t.gameCard.maneuverCard(MANEUVER_INFO[kind].title, flipped ? t.gameCard.front : t.gameCard.back)}
       >
         <div className={`game-card-flipper ${flipped ? 'is-flipped' : ''}`}>
           <div className="game-card-face game-card-back">
@@ -1039,7 +1039,7 @@ export function GameCard(props: GameCardProps) {
         </text>
       </CardFrameSvg>
 
-      <div className="cost-card-strip" aria-label={`Coste de ${info.title}`}>
+      <div className="cost-card-strip" aria-label={t.gameCard.costOf(info.title)}>
         {info.cost.map(({ resource, amount }) => (
           <span key={resource} className="cost-card-pill">
             <ResourceIcon resource={resource} size={13} />

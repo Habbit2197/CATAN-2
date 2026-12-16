@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import {
-  CAMPAIGN_CHAPTERS,
   countCompletedChapters,
   getChapterNumber,
   getCurrentChapter,
@@ -13,42 +12,11 @@ import { readCampaignProgress } from '../../utils/campaignProgress.ts';
 import { playUiTap } from '../../utils/soundEffects.ts';
 import { GameIcon } from '../hud/GameIcons.tsx';
 import { CaptainPicker } from './CaptainPicker.tsx';
-
-const BRIEFS: Readonly<Record<CampaignChapterId, { readonly setting: string; readonly story: string }>> = {
-  landing: {
-    setting: 'Aguas calmas, sin mareas',
-    story:
-      'Un solo rival y un mar en calma. Funda, amplía a ciudadela y prueba la Lonja, la Fortaleza y el Astillero antes de que el tiempo cambie.',
-  },
-  tides: {
-    setting: 'La marea cambia cada 3 turnos',
-    story:
-      'El mar se acelera: alisios, fiebre y bloqueo se suceden el doble de rápido. Construye cuando sopla el viento y cambia con la banca antes del bloqueo.',
-  },
-  strait: {
-    setting: 'Rutas y Corsarios, 4 islas',
-    story:
-      'Las islas exteriores solo se alcanzan por mar. Bota navíos, coloniza y vigila el Buque Corsario que ronda el estrecho.',
-  },
-  mist: {
-    setting: 'Niebla de Alta Mar',
-    story:
-      'La costa norte no figura en ninguna carta. Cada loseta que descubras te paga un recurso, si llegas antes que los otros tres Capitanes.',
-  },
-  volcano: {
-    setting: 'Isla de Obsidiana, doble volcán',
-    story:
-      'Dos volcanes ricos en un mismo cráter y tres rivales que también los quieren. Quien domine el centro tendrá las ciudadelas.',
-  },
-  throne: {
-    setting: 'Gran Flota, 30 losetas',
-    story:
-      'Cinco Capitanes y una sola corona. Si se agotan las maniobras y no queda sitio donde construir, gana quien más PV tenga; en un empate, tú.',
-  },
-};
+import { CAMPAIGN_CHAPTERS } from '../../i18n/game.ts';
+import { getT, useT } from '../../i18n/index.ts';
 
 const describeRivals = ({ rivals }: CampaignChapter) =>
-  rivals.length === 1 ? '1 rival' : `${rivals.length} rivales`;
+  rivals.length === 1 ? getT().campaign.oneRival : getT().campaign.rivals(rivals.length);
 
 /** «La Travesía de Obsidiana»: pick a chapter and a captain, and set sail. */
 export function CampaignModal({
@@ -60,6 +28,7 @@ export function CampaignModal({
   readonly onStart: (chapterId: CampaignChapterId, captainId: CaptainId) => void;
   readonly onClose: () => void;
 }) {
+  const t = useT();
   const [progress] = useState(readCampaignProgress);
   const [selectedId, setSelectedId] = useState<CampaignChapterId>(() => getCurrentChapter(progress).id);
   const [captainId, setCaptainId] = useState<CaptainId>(initialCaptainId ?? CAPTAIN_ORDER[0]);
@@ -85,8 +54,8 @@ export function CampaignModal({
         onClick={(e) => e.stopPropagation()}
       >
         <header className="panel-head">
-          <h2 id="campaign-title">La Travesía de Obsidiana</h2>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Cerrar campaña" autoFocus>
+          <h2 id="campaign-title">{t.campaign.title}</h2>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label={t.campaign.close} autoFocus>
             <GameIcon name="close" size={18} />
           </button>
         </header>
@@ -95,11 +64,11 @@ export function CampaignModal({
             <GameIcon name={isComplete ? 'moon' : 'lock'} size={18} />
             <span>
               <strong>
-                {completed} de {CAMPAIGN_CHAPTERS.length} capítulos
+                {t.campaign.progress(completed, CAMPAIGN_CHAPTERS.length)}
               </strong>{' '}
               {isComplete
-                ? 'Has desbloqueado «Noche de Obsidiana»: enciéndela con el botón de ambiente del tablero.'
-                : 'Complétalos todos para desbloquear el ambiente «Noche de Obsidiana».'}
+                ? t.campaign.complete
+                : t.campaign.reward}
             </span>
           </p>
           <ol className="chapter-list">
@@ -125,27 +94,27 @@ export function CampaignModal({
                     </span>
                     <span>
                       <strong>
-                        <span className="sr-only">Capítulo {index + 1}: </span>
+                        <span className="sr-only">{t.campaign.chapter(index + 1)} </span>
                         {chapter.title}
-                        {isWon && <span className="sr-only"> (completado)</span>}
+                        {isWon && <span className="sr-only"> {t.campaign.done}</span>}
                       </strong>
                       <small>
                         {isOpen
-                          ? `${chapter.victoryTarget} PV · ${describeRivals(chapter)} · ${BRIEFS[chapter.id].setting}`
-                          : `Gana «${CAMPAIGN_CHAPTERS[index - 1].title}» para abrirlo`}
+                          ? t.campaign.summary(chapter.victoryTarget, describeRivals(chapter), t.chapters[chapter.id].setting)
+                          : t.campaign.locked(CAMPAIGN_CHAPTERS[index - 1].title)}
                       </small>
                     </span>
                   </button>
-                  {isSelected && <p className="chapter-story">{BRIEFS[chapter.id].story}</p>}
+                  {isSelected && <p className="chapter-story">{t.chapters[chapter.id].story}</p>}
                 </li>
               );
             })}
           </ol>
-          <CaptainPicker label="Tu Capitán" value={captainId} onChange={setCaptainId} />
+          <CaptainPicker label={t.campaign.yourCaptain} value={captainId} onChange={setCaptainId} />
         </div>
         <footer className="panel-foot">
           <button type="button" className="primary-cta-btn cta-roll" onClick={() => onStart(selectedId, captainId)}>
-            {progress[selectedId] !== undefined ? 'Repetir' : 'Zarpar al'} capítulo {selectedNumber}
+            {progress[selectedId] !== undefined ? t.campaign.replay(selectedNumber) : t.campaign.start(selectedNumber)}
           </button>
         </footer>
       </div>

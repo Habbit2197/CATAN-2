@@ -1,6 +1,5 @@
 import { useEffect, useId, useState } from 'react';
 import type { ReactNode } from 'react';
-import { getCaptainDef } from '../../core/captains.ts';
 import { ACHIEVEMENTS, getCaptainUnlockedBy } from '../../utils/achievements.ts';
 import type { AchievementDef, AchievementId } from '../../utils/achievements.ts';
 import {
@@ -24,6 +23,8 @@ import { GameIcon } from '../hud/GameIcons.tsx';
 import type { GameIconName } from '../hud/GameIcons.tsx';
 import { KharosMark } from './KharosMark.tsx';
 import { NavigatorCodePanel } from './NavigatorCodePanel.tsx';
+import { getCaptainDef } from '../../i18n/game.ts';
+import { getT, useT } from '../../i18n/index.ts';
 
 const MEDAL_ICONS: Readonly<Partial<Record<AchievementId, GameIconName>>> = {
   dominion: 'shield',
@@ -45,8 +46,9 @@ const TROPHY_ICONS: Readonly<Record<TrophyId, GameIconName>> = {
   fleet: 'corsair',
 };
 
-const dateFormat = new Intl.DateTimeFormat('es', { day: 'numeric', month: 'short', year: 'numeric' });
-const numberFormat = new Intl.NumberFormat('es');
+const formatDate = (at: number) =>
+  new Intl.DateTimeFormat(getT().app.locale, { day: 'numeric', month: 'short', year: 'numeric' }).format(at);
+const formatNumber = (n: number) => new Intl.NumberFormat(getT().app.locale).format(n);
 
 /** Struck metal disc with a rope edge; dull pewter until it is won. */
 function Disc({ children }: { readonly children: ReactNode }) {
@@ -63,6 +65,7 @@ function Disc({ children }: { readonly children: ReactNode }) {
 }
 
 function Medal({ medal, wonAt }: { readonly medal: AchievementDef; readonly wonAt: number | undefined }) {
+  const t = useT();
   const captainId = getCaptainUnlockedBy(medal.id);
   return (
     <li className={`medal ${wonAt !== undefined ? 'is-won' : ''}`}>
@@ -77,15 +80,16 @@ function Medal({ medal, wonAt }: { readonly medal: AchievementDef; readonly wonA
         <strong>{medal.name}</strong>
         <span className="medal-goal">
           {medal.description}
-          {captainId && ` Abre el paso a ${getCaptainDef(captainId).name}.`}
+          {captainId && t.cabinet.opens(getCaptainDef(captainId).name)}
         </span>
-        <small>{wonAt !== undefined ? `Conseguida el ${dateFormat.format(wonAt)}` : 'Por conseguir'}</small>
+        <small>{wonAt !== undefined ? t.cabinet.earned(formatDate(wonAt)) : t.cabinet.notEarned}</small>
       </span>
     </li>
   );
 }
 
 function Trophy({ standing }: { readonly standing: TrophyStanding }) {
+  const t = useT();
   const { trophy, value, tier, tierCount, next, hasTitle } = standing;
   return (
     <li
@@ -105,7 +109,7 @@ function Trophy({ standing }: { readonly standing: TrophyStanding }) {
         <span
           className="trophy-bar"
           role="progressbar"
-          aria-label={next ? `Progreso hacia ${TIER_LABELS[next.tier]}` : 'Trofeo completo'}
+          aria-label={next ? t.cabinet.progressTo(TIER_LABELS[next.tier]) : t.cabinet.trophyDone}
           aria-valuemin={0}
           aria-valuemax={next?.goal ?? value}
           aria-valuenow={value}
@@ -115,8 +119,8 @@ function Trophy({ standing }: { readonly standing: TrophyStanding }) {
         <span className="trophy-foot">
           <small>
             {next
-              ? `${numberFormat.format(value)} de ${numberFormat.format(next.goal)} para ${TIER_LABELS[next.tier]}`
-              : `Completo: ${numberFormat.format(value)}`}
+              ? t.cabinet.count(formatNumber(value), formatNumber(next.goal), TIER_LABELS[next.tier])
+              : t.cabinet.countDone(formatNumber(value))}
           </small>
           <span className="trophy-pips" aria-hidden="true">
             {TIERS.map((id, i) => (
@@ -126,7 +130,7 @@ function Trophy({ standing }: { readonly standing: TrophyStanding }) {
         </span>
         <small className={hasTitle ? 'trophy-title is-open' : 'trophy-title'}>
           <GameIcon name={hasTitle ? 'check' : 'lock'} size={12} />
-          {hasTitle ? `Título «${trophy.title}»` : `${TIER_LABELS[TITLE_TIER]} abre el título «${trophy.title}»`}
+          {hasTitle ? t.cabinet.titleOpen(trophy.title) : t.cabinet.titleLocked(TIER_LABELS[TITLE_TIER], trophy.title)}
         </small>
       </span>
     </li>
@@ -142,20 +146,21 @@ function ProfileCard({
   readonly summary: NavigatorSummary;
   readonly onChange: (next: NavigatorProfile) => void;
 }) {
+  const t = useT();
   const id = useId();
   const { xp, rank, nextRank } = summary;
   const title = getWornTitle(profile, summary);
   const titles = summary.trophies.filter(({ hasTitle }) => hasTitle);
   const progress = nextRank ? ((xp - rank.minXp) / (nextRank.minXp - rank.minXp)) * 100 : 100;
   return (
-    <section className="navigator-card" aria-label="Tu perfil">
+    <section className="navigator-card" aria-label={t.cabinet.profile}>
       <KharosMark size={78} />
       <div className="navigator-id">
         <input
           type="text"
           value={profile.name}
-          placeholder="Tu nombre"
-          aria-label="Tu nombre de navegante"
+          placeholder={t.cabinet.yourName}
+          aria-label={t.cabinet.yourNameLabel}
           autoComplete="off"
           spellCheck={false}
           onChange={(event) => onChange({ ...profile, name: cleanName(event.target.value) })}
@@ -166,14 +171,14 @@ function ProfileCard({
         <p>
           <strong>{rank.name}</strong>
           <span>
-            {numberFormat.format(xp)} XP
-            {nextRank && ` · faltan ${numberFormat.format(nextRank.minXp - xp)} para ${nextRank.name}`}
+            {formatNumber(xp)} XP
+            {nextRank && t.cabinet.toNext(formatNumber(nextRank.minXp - xp), nextRank.name)}
           </span>
         </p>
         <span
           className="trophy-bar"
           role="progressbar"
-          aria-label={nextRank ? `Progreso hacia ${nextRank.name}` : 'Rango máximo'}
+          aria-label={nextRank ? t.cabinet.rankProgress(nextRank.name) : t.cabinet.topRank}
           aria-valuemin={rank.minXp}
           aria-valuemax={nextRank?.minXp ?? xp}
           aria-valuenow={xp}
@@ -182,7 +187,7 @@ function ProfileCard({
         </span>
       </div>
       <div className="navigator-title-field">
-        <label htmlFor={id}>Título bajo tu nombre</label>
+        <label htmlFor={id}>{t.cabinet.titleLabel}</label>
         <select
           id={id}
           value={title ? (profile.titleId ?? '') : ''}
@@ -194,7 +199,7 @@ function ProfileCard({
             })
           }
         >
-          <option value="">{titles.length === 0 ? 'Gana un trofeo de Plata para el primero' : 'Solo el rango'}</option>
+          <option value="">{titles.length === 0 ? t.cabinet.noTitles : t.cabinet.onlyRank}</option>
           {titles.map(({ trophy }) => (
             <option key={trophy.id} value={trophy.id}>
               {trophy.title}
@@ -208,6 +213,7 @@ function ProfileCard({
 
 /** «La Vitrina del Navegante»: profile, trophies, medals and the code to take them elsewhere. */
 export function MedalsModal({ onClose }: { readonly onClose: () => void }) {
+  const t = useT();
   const [data, setData] = useState(readNavigatorData);
   const [profile, setProfile] = useState(readNavigatorProfile);
   const summary = summarizeNavigator(data);
@@ -231,8 +237,8 @@ export function MedalsModal({ onClose }: { readonly onClose: () => void }) {
         onClick={(e) => e.stopPropagation()}
       >
         <header className="panel-head">
-          <h2 id="trophies-title">Vitrina del Navegante</h2>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Cerrar vitrina" autoFocus>
+          <h2 id="trophies-title">{t.cabinet.title}</h2>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label={t.cabinet.close} autoFocus>
             <GameIcon name="close" size={18} />
           </button>
         </header>
@@ -259,7 +265,7 @@ export function MedalsModal({ onClose }: { readonly onClose: () => void }) {
           ))}
           <section aria-labelledby="medals-title">
             <h3 id="medals-title">
-              Medallas náuticas · {Object.keys(medals).length} de {ACHIEVEMENTS.length}
+              {t.cabinet.medals(Object.keys(medals).length, ACHIEVEMENTS.length)}
             </h3>
             <ul className="medal-list">
               {ACHIEVEMENTS.map((medal) => (
@@ -268,7 +274,7 @@ export function MedalsModal({ onClose }: { readonly onClose: () => void }) {
             </ul>
           </section>
           <p className="medal-note">
-            Cuentan las partidas terminadas contra la IA, en la Campaña y en Online. Se guardan en este dispositivo.
+            {t.cabinet.note}
           </p>
           <NavigatorCodePanel
             onImported={() => {

@@ -1,15 +1,17 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { getSoundVolume, playUiTap, setSoundVolume } from '../../utils/soundEffects.ts';
 import type { SoundChannel } from '../../utils/soundVolume.ts';
+import { LanguageToggle } from '../LanguageToggle.tsx';
 import { GameIcon } from './GameIcons.tsx';
+import { getT, useT } from '../../i18n/index.ts';
 
 const CHANNELS: readonly {
   readonly id: SoundChannel;
   readonly name: string;
   readonly hint: string;
 }[] = [
-  { id: 'ambience', name: 'Ambiente', hint: 'Mar y música' },
-  { id: 'effects', name: 'Efectos', hint: 'Dados, cartas y avisos' },
+  { id: 'ambience', get name() { return getT().sound.ambience; }, get hint() { return getT().sound.ambienceHint; } },
+  { id: 'effects', get name() { return getT().sound.effects; }, get hint() { return getT().sound.effectsHint; } },
 ];
 
 function VolumeSlider({
@@ -50,7 +52,7 @@ function VolumeSlider({
   );
 }
 
-/** Sound menu: silence everything, or set the volume of the ambience and the effects. */
+/** Sound menu: silence everything, set the volume of the ambience and the effects, or change the language. */
 export function SoundToggle({
   isMuted,
   onToggle,
@@ -58,6 +60,7 @@ export function SoundToggle({
   readonly isMuted: boolean;
   readonly onToggle: () => void;
 }) {
+  const t = useT();
   const [isOpen, setIsOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
@@ -89,20 +92,24 @@ export function SoundToggle({
         onClick={() => setIsOpen((prev) => !prev)}
         aria-haspopup="dialog"
         aria-expanded={isOpen}
-        aria-label={isMuted ? 'Sonido: silenciado' : 'Sonido'}
-        title="Sonido"
+        aria-label={isMuted ? t.sound.muted : t.app.settings}
+        title={t.app.settings}
       >
         <GameIcon name={isMuted ? 'muted' : 'sound'} />
       </button>
       {isOpen && (
-        <div className="sound-popover" role="dialog" aria-label="Sonido">
+        <div className="sound-popover" role="dialog" aria-label={t.app.settings}>
           <button type="button" className="sound-mute-btn" aria-pressed={isMuted} onClick={onToggle}>
             <GameIcon name={isMuted ? 'sound' : 'muted'} size={17} />
-            {isMuted ? 'Activar sonido' : 'Silenciar todo'}
+            {isMuted ? t.sound.unmute : t.sound.mute}
           </button>
           {CHANNELS.map((channel) => (
             <VolumeSlider key={channel.id} channel={channel} isMuted={isMuted} />
           ))}
+          <div className="sound-language">
+            <strong>{t.app.language}</strong>
+            <LanguageToggle />
+          </div>
         </div>
       )}
     </div>

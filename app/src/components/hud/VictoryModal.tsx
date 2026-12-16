@@ -1,10 +1,11 @@
 import { getActivePlayer, getGameSummary, getTeamStandings, isMatchWinner } from '../../core/gameEngine.ts';
 import type { PlayerGameSummary, VictoryPointBreakdown } from '../../core/gameEngine.ts';
-import { TEAMS } from '../../core/teams.ts';
 import type { GameState, PlayerState } from '../../core/types.ts';
 import { setAmbience, useAmbience } from '../../utils/ambience.ts';
 import { GameIcon } from './GameIcons.tsx';
 import type { GameIconName } from './GameIcons.tsx';
+import { TEAMS } from '../../i18n/game.ts';
+import { getT, useT } from '../../i18n/index.ts';
 
 type PointSource = Exclude<keyof VictoryPointBreakdown, 'total'>;
 
@@ -13,11 +14,11 @@ const POINT_SOURCES: readonly {
   readonly label: string;
   readonly icon: GameIconName;
 }[] = [
-  { key: 'settlements', label: 'Puertos', icon: 'port' },
-  { key: 'cities', label: 'Ciudadelas', icon: 'citadel' },
-  { key: 'longestRoad', label: 'Gran Ruta Comercial', icon: 'road' },
-  { key: 'largestArmy', label: 'Mayor Ejército', icon: 'shield' },
-  { key: 'hiddenCards', label: 'Gran Expedición', icon: 'card' },
+  { key: 'settlements', get label() { return getT().victory.ports; }, icon: 'port' },
+  { key: 'cities', get label() { return getT().victory.citadels; }, icon: 'citadel' },
+  { key: 'longestRoad', get label() { return getT().victory.tradeRoute; }, icon: 'road' },
+  { key: 'largestArmy', get label() { return getT().victory.army; }, icon: 'shield' },
+  { key: 'hiddenCards', get label() { return getT().victory.expedition; }, icon: 'card' },
 ];
 
 /** Visual order of the steps: silver, gold, bronze. */
@@ -49,23 +50,24 @@ export interface ChapterOutcome {
 }
 
 function ChapterBanner({ chapter }: { readonly chapter: ChapterOutcome }) {
+  const t = useT();
   const isNight = useAmbience() === 'night';
   return (
     <div className="victory-chapter" role="status">
       <strong>
-        Capítulo {chapter.number} · {chapter.title}
+        {t.victory.chapter(chapter.number, chapter.title)}
       </strong>
       <span>
         {!chapter.isWon
-          ? 'Esta vez se te ha escapado. El capítulo sigue abierto.'
+          ? t.victory.chapterLost
           : chapter.hasUnlockedNight
-            ? '¡Travesía completada! Has desbloqueado el ambiente «Noche de Obsidiana».'
-            : '¡Capítulo completado!'}
+            ? t.victory.voyageDone
+            : t.victory.chapterDone}
       </span>
       {chapter.hasUnlockedNight && (
         <button type="button" className="victory-night-btn" disabled={isNight} onClick={() => setAmbience('night')}>
           <GameIcon name="moon" size={16} />
-          {isNight ? 'Noche encendida' : 'Encender la noche'}
+          {isNight ? t.victory.nightOn : t.victory.lightNight}
         </button>
       )}
     </div>
@@ -89,6 +91,7 @@ export function VictoryModal({
   readonly onPlayAgainSamePlayers: () => void;
   readonly onChangePlayers: () => void;
 }) {
+  const t = useT();
   const summary = getGameSummary(state);
   const winner =
     state.players.find((p) => p.id === state.winnerId) ?? getActivePlayer(state);
@@ -107,10 +110,10 @@ export function VictoryModal({
     readonly value: number;
     readonly icon: GameIconName;
   }[] = [
-    { label: 'Turnos jugados', value: summary.turnsPlayed, icon: 'hourglass' },
-    { label: 'Recursos obtenidos', value: summary.resourcesCollected, icon: 'hand' },
-    { label: 'Robos realizados', value: summary.robberSteals, icon: 'corsair' },
-    { label: 'Tratos cerrados', value: summary.tradesClosed, icon: 'trade' },
+    { label: t.victory.turns, value: summary.turnsPlayed, icon: 'hourglass' },
+    { label: t.victory.resources, value: summary.resourcesCollected, icon: 'hand' },
+    { label: t.victory.steals, value: summary.robberSteals, icon: 'corsair' },
+    { label: t.victory.trades, value: summary.tradesClosed, icon: 'trade' },
   ];
 
   const statCells = (entry: PlayerGameSummary) => [
@@ -131,39 +134,39 @@ export function VictoryModal({
         <div className="victory-scroll">
           <header className="victory-head">
             <span className="victory-eyebrow">
-              {winningTeam ? '¡Señores del Archipiélago!' : '¡Señor del Archipiélago!'}
+              {winningTeam ? t.victory.eyebrowTeam : t.victory.eyebrow}
             </span>
             <h2 id="victory-title">
-              {winningTeam ? `El ${TEAMS[winningTeam].name}` : shortName(winner.name)} gana la partida
+              {winningTeam ? t.victory.teamWins(TEAMS[winningTeam].name) : t.victory.wins(shortName(winner.name))}
             </h2>
             <small>
-              Objetivo: {state.victoryTarget} PV{winningTeam && ' entre todo el equipo'}
+              {t.victory.target(state.victoryTarget)}{winningTeam && t.victory.wholeTeam}
             </small>
             {!winningTeam && winner.victoryPoints < state.victoryTarget && (
-              <small>No quedaba sitio en la isla: gana quien más PV ha reunido.</small>
+              <small>{t.victory.noRoom}</small>
             )}
           </header>
           {chapter && <ChapterBanner chapter={chapter} />}
 
           {winningTeam ? (
-            <ol className="podium is-teams" aria-label="Clasificación de los equipos">
+            <ol className="podium is-teams" aria-label={t.victory.teamRanking}>
               {teams.map(({ teamId, points, players }, index) => (
                 <li
                   key={teamId}
                   className={`podium-slot place-${index + 1}`}
                   style={{ '--chip-color': TEAMS[teamId].color } as React.CSSProperties}
-                  aria-label={`Puesto ${index + 1}: ${TEAMS[teamId].name}, ${points} puntos de victoria`}
+                  aria-label={t.victory.teamPlace(index + 1, TEAMS[teamId].name, points)}
                 >
                   {index === 0 && <GameIcon name="trophy" size={24} className="podium-trophy" />}
                   <span className="podium-medal">{points}</span>
                   <strong className="podium-name">{TEAMS[teamId].name}</strong>
                   <small className="podium-crew">{players.map((p) => shortName(p.name)).join(', ')}</small>
-                  <span className="podium-step">{index + 1}º</span>
+                  <span className="podium-step">{t.victory.ordinal(index + 1)}</span>
                 </li>
               ))}
             </ol>
           ) : (
-            <ol className="podium" aria-label="Podio">
+            <ol className="podium" aria-label={t.victory.podium}>
               {PODIUM_ORDER.map((index) => {
                 const slot = ranked[index];
                 if (!slot) return null;
@@ -173,14 +176,14 @@ export function VictoryModal({
                     key={player.id}
                     className={`podium-slot place-${entry.place}`}
                     style={{ '--chip-color': player.color } as React.CSSProperties}
-                    aria-label={`Puesto ${entry.place}: ${player.name}, ${entry.points.total} puntos de victoria`}
+                    aria-label={t.victory.place(entry.place, shortName(player.name), entry.points.total)}
                   >
                     {player.id === winner.id && (
                       <GameIcon name="trophy" size={24} className="podium-trophy" />
                     )}
                     <span className="podium-medal">{entry.points.total}</span>
                     <strong className="podium-name">{shortName(player.name)}</strong>
-                    <span className="podium-step">{entry.place}º</span>
+                    <span className="podium-step">{t.victory.ordinal(entry.place)}</span>
                   </li>
                 );
               })}
@@ -188,18 +191,18 @@ export function VictoryModal({
           )}
 
           <section aria-labelledby="victory-points-title">
-            <h3 id="victory-points-title">Puntos de Victoria</h3>
+            <h3 id="victory-points-title">{t.victory.points}</h3>
             <table className="victory-table">
               <thead>
                 <tr>
-                  <th scope="col">Navegante</th>
+                  <th scope="col">{t.victory.navigator}</th>
                   {POINT_SOURCES.map((source) => (
                     <th key={source.key} scope="col" title={source.label}>
                       <GameIcon name={source.icon} size={15} />
                       <span className="sr-only">{source.label}</span>
                     </th>
                   ))}
-                  <th scope="col">PV</th>
+                  <th scope="col">{t.victory.vp}</th>
                 </tr>
               </thead>
               <tbody>
@@ -228,11 +231,11 @@ export function VictoryModal({
           </section>
 
           <section aria-labelledby="victory-stats-title">
-            <h3 id="victory-stats-title">Estadísticas de la partida</h3>
+            <h3 id="victory-stats-title">{t.victory.stats}</h3>
             <table className="victory-table victory-stats">
               <thead>
                 <tr>
-                  <th scope="col">Navegante</th>
+                  <th scope="col">{t.victory.navigator}</th>
                   {totals.map((total) => (
                     <th key={total.label} scope="col">
                       <GameIcon name={total.icon} size={15} />
@@ -255,7 +258,7 @@ export function VictoryModal({
               </tbody>
               <tfoot>
                 <tr>
-                  <th scope="row">Total</th>
+                  <th scope="row">{t.victory.total}</th>
                   {totals.map((total) => (
                     <td key={total.label}>{total.value}</td>
                   ))}
@@ -263,7 +266,7 @@ export function VictoryModal({
               </tfoot>
             </table>
             <small className="victory-note">
-              Un trato entre dos navegantes cuenta para ambos, pero una sola vez en el total.
+              {t.victory.note}
             </small>
           </section>
         </div>
@@ -276,16 +279,16 @@ export function VictoryModal({
               onClick={chapter?.isWon && chapter.nextTitle ? onNextChapter : onPlayAgainSamePlayers}
             >
               {!chapter
-                ? 'Nueva partida'
+                ? t.victory.newMatch
                 : !chapter.isWon
-                  ? 'Reintentar el capítulo'
+                  ? t.victory.retry
                   : chapter.nextTitle
-                    ? `Siguiente: ${chapter.nextTitle}`
-                    : 'Repetir el capítulo'}
+                    ? t.victory.next(chapter.nextTitle)
+                    : t.victory.replay}
             </button>
           )}
           <button type="button" className="victory-secondary-btn" onClick={onChangePlayers}>
-            {isOnline ? 'Volver al inicio' : chapter ? 'Volver a la campaña' : 'Cambiar jugadores'}
+            {isOnline ? t.victory.backHome : chapter ? t.victory.backCampaign : t.victory.changePlayers}
           </button>
         </div>
       </div>

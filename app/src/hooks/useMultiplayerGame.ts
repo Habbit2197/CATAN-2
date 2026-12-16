@@ -13,6 +13,7 @@ import type {
   ResourceType,
   TeamId,
 } from '../core/types.ts';
+import { getT } from '../i18n/index.ts';
 
 export type MultiplayerGameAction =
   | { readonly type: 'place_setup_settlement'; readonly vertexId: string }
@@ -233,7 +234,7 @@ export function useMultiplayerGame(serverUrl?: string) {
     const seat: StoredSession = {
       roomCode: data.room.code,
       playerId: data.playerId,
-      playerName: playerName.trim() || 'Navegante',
+      playerName: playerName.trim() || getT().menu.navigator,
       sessionToken: data.sessionToken,
     };
     seatRef.current = seat;

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { CAPTAIN_ORDER, CAPTAINS } from '../../core/captains.ts';
+import { CAPTAIN_ORDER } from '../../core/captains.ts';
 import {
   BANK_TRADE_RATIO,
   CITY_COST,
@@ -21,7 +21,7 @@ import {
 } from '../../core/gameEngine.ts';
 import type { ResourceCost } from '../../core/gameEngine.ts';
 import { GRAND_FLEET_MIN_PLAYERS, SPECIAL_BUILD_SECONDS, VICTORY_TARGETS } from '../../core/gameOptions.ts';
-import { ENCLAVE_TYPES, ENCLAVES, TIDE_CYCLE, TIDE_TURNS, TIDES } from '../../core/obsidianRules.ts';
+import { ENCLAVE_TYPES, TIDE_CYCLE, TIDE_TURNS } from '../../core/obsidianRules.ts';
 import { getAllianceTarget } from '../../core/teams.ts';
 import type { ResourceType } from '../../core/types.ts';
 import { getMissingMedal } from '../../utils/achievements.ts';
@@ -32,16 +32,18 @@ import type { GameIconName } from '../hud/GameIcons.tsx';
 import { TIDE_ICONS } from '../hud/tideIcons.ts';
 import { ResourceIcon } from '../ResourceIcon.tsx';
 import { RESOURCE_META } from '../resourceMeta.ts';
+import { CAPTAINS, ENCLAVES, TIDES } from '../../i18n/game.ts';
+import { getT, useT } from '../../i18n/index.ts';
 
 type GuideTab = 'goal' | 'turn' | 'obsidian' | 'costs' | 'corsair' | 'captains';
 
 const TABS: readonly { readonly id: GuideTab; readonly label: string; readonly icon: GameIconName }[] = [
-  { id: 'goal', label: 'Meta', icon: 'trophy' },
-  { id: 'turn', label: 'Turno', icon: 'dice' },
-  { id: 'obsidian', label: 'Enclaves', icon: 'waves' },
-  { id: 'costs', label: 'Costes', icon: 'port' },
-  { id: 'corsair', label: 'Corsario', icon: 'corsair' },
-  { id: 'captains', label: 'Capitanes', icon: 'helm' },
+  { id: 'goal', get label() { return getT().guide.tabGoal; }, icon: 'trophy' },
+  { id: 'turn', get label() { return getT().guide.tabTurn; }, icon: 'dice' },
+  { id: 'obsidian', get label() { return getT().guide.tabEnclaves; }, icon: 'waves' },
+  { id: 'costs', get label() { return getT().guide.tabCosts; }, icon: 'port' },
+  { id: 'corsair', get label() { return getT().guide.tabCorsair; }, icon: 'corsair' },
+  { id: 'captains', get label() { return getT().guide.tabCaptains; }, icon: 'helm' },
 ];
 
 function Row({
@@ -81,24 +83,25 @@ function Cost({ cost }: { readonly cost: ResourceCost }) {
 }
 
 function GuideContent({ tab }: { readonly tab: GuideTab }) {
+  const t = useT();
   switch (tab) {
     case 'goal':
       return (
         <>
           <p>
-            Gana quien antes alcance los Puntos de Victoria pactados: {VICTORY_TARGETS.join(', ')}.
+            {t.guide.goalIntro(VICTORY_TARGETS.join(', '))}
           </p>
           <ul>
-            <Row icon={<GameIcon name="port" size={18} />} title="Puerto" aside="1 PV" />
-            <Row icon={<GameIcon name="citadel" size={18} />} title="Ciudadela" aside="2 PV" />
-            <Row icon={<GameIcon name="road" size={18} />} title="Gran Ruta Comercial" aside={`+${LONGEST_ROAD_BONUS_VP} PV`}>
-              La ruta continua más larga, de {LONGEST_ROAD_MIN_LENGTH} tramos o más.
+            <Row icon={<GameIcon name="port" size={18} />} title={t.guide.port} aside={t.guide.onePoint} />
+            <Row icon={<GameIcon name="citadel" size={18} />} title={t.guide.citadel} aside={t.guide.twoPoints} />
+            <Row icon={<GameIcon name="road" size={18} />} title={t.guide.tradeRoute} aside={t.guide.routeBonus(LONGEST_ROAD_BONUS_VP)}>
+              {t.guide.tradeRouteText(LONGEST_ROAD_MIN_LENGTH)}
             </Row>
-            <Row icon={<GameIcon name="shield" size={18} />} title="Mayor Ejército" aside={`+${LARGEST_ARMY_BONUS_VP} PV`}>
-              Quien más Vigías ha jugado, con {LARGEST_ARMY_MIN_KNIGHTS} como mínimo.
+            <Row icon={<GameIcon name="shield" size={18} />} title={t.guide.army} aside={t.guide.armyBonus(LARGEST_ARMY_BONUS_VP)}>
+              {t.guide.armyText(LARGEST_ARMY_MIN_KNIGHTS)}
             </Row>
-            <Row icon={<GameIcon name="compass" size={18} />} title="Gran Expedición" aside="+1 PV">
-              Carta de maniobra secreta.
+            <Row icon={<GameIcon name="compass" size={18} />} title={t.guide.expedition} aside={t.guide.plusOnePoint}>
+              {t.guide.expeditionText}
             </Row>
           </ul>
         </>
@@ -107,41 +110,31 @@ function GuideContent({ tab }: { readonly tab: GuideTab }) {
       return (
         <>
           <ol>
-            <Row icon="1" title="Tira los dados">
-              Las islas con ese número dan 1 recurso por puerto y 2 por ciudadela. Si no recibes nada,
-              ganas 1 Ficha de Marea (salvo con un 7).
+            <Row icon="1" title={t.guide.roll}>
+              {t.guide.rollText}
             </Row>
-            <Row icon="2" title="Comercia">
-              Haz ofertas a tus rivales o cambia con la banca a {BANK_TRADE_RATIO}:1. Los puertos
-              comerciales lo mejoran a 3:1 o 2:1, y {TIDE_TRADE_COST} Fichas de Marea valen 1 recurso.
+            <Row icon="2" title={t.guide.trade}>
+              {t.guide.tradeText(BANK_TRADE_RATIO, TIDE_TRADE_COST)}
             </Row>
-            <Row icon="3" title="Construye">
-              Toca un punto del tablero y confirma. Entre dos puertos debe quedar al menos un vértice libre.
+            <Row icon="3" title={t.guide.build}>
+              {t.guide.buildText}
             </Row>
-            <Row icon="4" title="Termina el turno">
-              Puedes comerciar y construir en cualquier orden antes de ceder el timón.
+            <Row icon="4" title={t.guide.endTurn}>
+              {t.guide.endTurnText}
             </Row>
           </ol>
           <ul>
-            <Row icon={<GameIcon name="helm" size={18} />} title={`Gran Flota: ${GRAND_FLEET_MIN_PLAYERS} o 6 navegantes`}>
-              Tras cada turno llega la Construcción Especial: por orden, los demás pueden construir o
-              comprar cartas, pero no comerciar ni jugarlas. Quien no puede pagar nada se salta, y online hay{' '}
-              {SPECIAL_BUILD_SECONDS} s por navegante. La victoria solo se reclama en el turno propio.
+            <Row icon={<GameIcon name="helm" size={18} />} title={t.guide.fleet(GRAND_FLEET_MIN_PLAYERS)}>
+              {t.guide.fleetText(SPECIAL_BUILD_SECONDS)}
             </Row>
-            <Row icon={<GameIcon name="shield" size={18} />} title="Alianzas: 2 contra 2 o 3 contra 3">
-              Los equipos se turnan y suman sus puntos: gana el primero en llegar a{' '}
-              {getAllianceTarget(4)} PV con 4 navegantes o a {getAllianceTarget(6)} PV con 6. En tu turno
-              puedes ceder cartas a un aliado, o pedírselas, sin nada a cambio. Entre aliados no hay robos
-              ni Monopolio, y sus puertos no cortan tus rutas.
+            <Row icon={<GameIcon name="shield" size={18} />} title={t.guide.alliances}>
+              {t.guide.alliancesText(getAllianceTarget(4) ?? '', getAllianceTarget(6) ?? '')}
             </Row>
-            <Row icon={<GameIcon name="ship" size={18} />} title="Rutas y Corsarios: navíos">
-              Con esta expansión todos empiezan en las islas principales. Los navíos van por aristas de
-              agua y salen de un puerto o de otro navío tuyo; donde tocan tierra puedes fundar. Cuentan
-              para la Gran Ruta, que solo pasa de ruta a navío por un puerto o ciudadela tuyos.
+            <Row icon={<GameIcon name="ship" size={18} />} title={t.guide.ships}>
+              {t.guide.shipsText}
             </Row>
-            <Row icon={<GameIcon name="hand" size={18} />} title="Rutas y Corsarios: Islotes de Obsidiana">
-              Hay dos, en las islas exteriores. Cuando sale su número, cada puerto o ciudadela que los
-              toca da 1 recurso a elección de su dueño.
+            <Row icon={<GameIcon name="hand" size={18} />} title={t.guide.islets}>
+              {t.guide.isletsText}
             </Row>
           </ul>
         </>
@@ -150,8 +143,7 @@ function GuideContent({ tab }: { readonly tab: GuideTab }) {
       return (
         <>
           <p>
-            En el estilo «Islas de Obsidiana», al mejorar un puerto eliges qué será tu ciudadela. Las tres
-            valen 2 PV, producen el doble y cuestan lo mismo.
+            {t.guide.enclavesIntro}
           </p>
           <ul>
             {ENCLAVE_TYPES.map((id) => (
@@ -160,7 +152,7 @@ function GuideContent({ tab }: { readonly tab: GuideTab }) {
               </Row>
             ))}
           </ul>
-          <p>La marea cambia cada {TIDE_TURNS} turnos, contando los de todos, siempre en este orden:</p>
+          <p>{t.guide.tidesIntro(TIDE_TURNS)}</p>
           <ul>
             {TIDE_CYCLE.map((id) => (
               <Row key={id} icon={<GameIcon name={TIDE_ICONS[id]} size={18} />} title={TIDES[id].name}>
@@ -168,26 +160,26 @@ function GuideContent({ tab }: { readonly tab: GuideTab }) {
               </Row>
             ))}
           </ul>
-          <p>«Travesía Clásica» se juega sin enclaves ni mareas.</p>
+          <p>{t.guide.classicNote}</p>
         </>
       );
     case 'costs':
       return (
         <ul>
-          <Row icon={<GameIcon name="road" size={18} />} title="Ruta" aside={<Cost cost={ROAD_COST} />}>
-            Hasta {MAX_ROADS_PER_PLAYER} por navegante.
+          <Row icon={<GameIcon name="road" size={18} />} title={t.guide.route} aside={<Cost cost={ROAD_COST} />}>
+            {t.guide.routeText(MAX_ROADS_PER_PLAYER)}
           </Row>
-          <Row icon={<GameIcon name="ship" size={18} />} title="Navío" aside={<Cost cost={SHIP_COST} />}>
-            Hasta {MAX_SHIPS_PER_PLAYER}. Solo en «Rutas y Corsarios».
+          <Row icon={<GameIcon name="ship" size={18} />} title={t.guide.ship} aside={<Cost cost={SHIP_COST} />}>
+            {t.guide.shipText(MAX_SHIPS_PER_PLAYER)}
           </Row>
-          <Row icon={<GameIcon name="port" size={18} />} title="Puerto" aside={<Cost cost={SETTLEMENT_COST} />}>
-            Hasta {MAX_SETTLEMENTS_PER_PLAYER}, junto a tus rutas.
+          <Row icon={<GameIcon name="port" size={18} />} title={t.guide.port} aside={<Cost cost={SETTLEMENT_COST} />}>
+            {t.guide.portText(MAX_SETTLEMENTS_PER_PLAYER)}
           </Row>
-          <Row icon={<GameIcon name="citadel" size={18} />} title="Ciudadela" aside={<Cost cost={CITY_COST} />}>
-            Hasta {MAX_CITIES_PER_PLAYER}. Mejora un puerto tuyo.
+          <Row icon={<GameIcon name="citadel" size={18} />} title={t.guide.citadel} aside={<Cost cost={CITY_COST} />}>
+            {t.guide.citadelText(MAX_CITIES_PER_PLAYER)}
           </Row>
-          <Row icon={<GameIcon name="card" size={18} />} title="Maniobra" aside={<Cost cost={MANEUVER_COST} />}>
-            Una por turno, y nunca en el que la compras (salvo El Astrónomo).
+          <Row icon={<GameIcon name="card" size={18} />} title={t.guide.maneuver} aside={<Cost cost={MANEUVER_COST} />}>
+            {t.guide.maneuverText}
           </Row>
           <li className="guide-legend">
             {(Object.keys(RESOURCE_META) as ResourceType[]).map((res) => (
@@ -201,22 +193,21 @@ function GuideContent({ tab }: { readonly tab: GuideTab }) {
     case 'corsair':
       return (
         <>
-          <p>Al salir un 7 nadie produce y el Corsario entra en escena.</p>
+          <p>{t.guide.sevenIntro}</p>
           <ol>
-            <Row icon="1" title="Descarte">
-              Quien tenga más de {DISCARD_HAND_LIMIT} cartas pierde la mitad, redondeando hacia abajo.
+            <Row icon="1" title={t.guide.discard}>
+              {t.guide.discardText(DISCARD_HAND_LIMIT)}
             </Row>
-            <Row icon="2" title="Bloqueo">
-              Quien tiró mueve al Corsario. La isla que ocupa deja de producir.
+            <Row icon="2" title={t.guide.block}>
+              {t.guide.blockText}
             </Row>
-            <Row icon="3" title="Abordaje">
-              Roba 1 carta al azar a un rival con puerto o ciudadela en esa isla.
+            <Row icon="3" title={t.guide.board}>
+              {t.guide.boardText}
             </Row>
           </ol>
-          <p>La carta de Vigía también mueve al Corsario, incluso antes de tirar los dados.</p>
+          <p>{t.guide.lookoutNote}</p>
           <p>
-            En «Rutas y Corsarios» puedes mover en su lugar el Buque Corsario: nadie bota navíos en los
-            bordes de sus aguas, y robas 1 carta a un rival que tenga un navío en ellos.
+            {t.guide.pirateNote}
           </p>
         </>
       );
@@ -232,7 +223,7 @@ function GuideContent({ tab }: { readonly tab: GuideTab }) {
                 title={CAPTAINS[id].name}
               >
                 {CAPTAINS[id].description}
-                {medal && ` Se desbloquea con la medalla «${medal.name}».`}
+                {medal && t.guide.medalNote(medal.name)}
               </Row>
             );
           })}
@@ -248,6 +239,7 @@ export function HowToPlayModal({
   readonly onClose: () => void;
   readonly onStartGuided: () => void;
 }) {
+  const t = useT();
   const [tab, setTab] = useState<GuideTab>('goal');
 
   useEffect(() => {
@@ -268,28 +260,28 @@ export function HowToPlayModal({
         onClick={(e) => e.stopPropagation()}
       >
         <header className="panel-head">
-          <h2 id="guide-title">Cómo jugar</h2>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Cerrar guía" autoFocus>
+          <h2 id="guide-title">{t.guide.title}</h2>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label={t.guide.close} autoFocus>
             <GameIcon name="close" size={18} />
           </button>
         </header>
-        <div className="guide-tabs" role="tablist" aria-label="Secciones de la guía">
-          {TABS.map((t) => (
+        <div className="guide-tabs" role="tablist" aria-label={t.guide.sections}>
+          {TABS.map((item) => (
             <button
-              key={t.id}
-              id={`guide-tab-${t.id}`}
+              key={item.id}
+              id={`guide-tab-${item.id}`}
               type="button"
               role="tab"
-              aria-selected={tab === t.id}
+              aria-selected={tab === item.id}
               aria-controls="guide-panel"
-              className={`guide-tab ${tab === t.id ? 'is-active' : ''}`}
+              className={`guide-tab ${tab === item.id ? 'is-active' : ''}`}
               onClick={() => {
                 playUiTap();
-                setTab(t.id);
+                setTab(item.id);
               }}
             >
-              <GameIcon name={t.icon} size={18} />
-              {t.label}
+              <GameIcon name={item.icon} size={18} />
+              {item.label}
             </button>
           ))}
         </div>
@@ -298,7 +290,7 @@ export function HowToPlayModal({
         </div>
         <footer className="panel-foot">
           <button type="button" className="primary-cta-btn cta-roll" onClick={onStartGuided}>
-            Partida guiada
+            {t.guide.guided}
           </button>
         </footer>
       </div>

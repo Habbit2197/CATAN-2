@@ -39,6 +39,7 @@ import { ResourceFloats } from './board/ResourceFloats.tsx';
 import type { ResourceFlightItem, ResourceFloatItem } from './board/ResourceFloats.tsx';
 import { FogTileFace, IsletTileFace, RichPlaque, ScenarioDefs, SeaTileFace } from './board/ScenarioTiles.tsx';
 import { GameIcon } from './hud/GameIcons.tsx';
+import { useT } from '../i18n/index.ts';
 
 export type BoardSelection =
   | { readonly kind: 'hex'; readonly id: string }
@@ -759,6 +760,7 @@ export function HexBoard({
   onSelectElement,
   onHoverElement,
 }: HexBoardProps) {
+  const t = useT();
   const isNight = useAmbience() === 'night';
   const [hovered, setHovered] = useState<BoardSelection | null>(null);
   const [transform, setTransform] = useState<ViewportTransform>({ x: 0, y: 0, scale: 1 });
@@ -1246,7 +1248,7 @@ export function HexBoard({
               viewBox={geo.viewBox}
               className="board-layer board-layer-main"
               role="img"
-              aria-label={`Tablero del archipiélago con ${board.hexes.length} losetas, ${board.vertices.length} vértices, ${board.edges.length} aristas y ${board.ports.length} puertos`}
+              aria-label={t.board.label(board.hexes.length, board.vertices.length, board.edges.length, board.ports.length)}
               onClick={handlePick}
             >
               <defs>
@@ -1607,15 +1609,15 @@ export function HexBoard({
       />
 
       {enableNavigation && (
-        <div className="board-zoom-controls" role="group" aria-label="Controles del tablero">
+        <div className="board-zoom-controls" role="group" aria-label={t.board.controls}>
           {onOpenAmbience && (
             <button
               type="button"
               className="zoom-btn ambience-btn"
               onClick={onOpenAmbience}
               aria-haspopup="dialog"
-              aria-label={`Ambiente: ${isNight ? 'Noche de Obsidiana' : 'Día en el Archipiélago'}`}
-              title="Ambiente"
+              aria-label={t.board.ambience(isNight ? t.board.night : t.board.day)}
+              title={t.board.ambienceTitle}
             >
               <GameIcon name={isNight ? 'moon' : 'sun'} size={18} />
             </button>
@@ -1625,8 +1627,8 @@ export function HexBoard({
             className={`zoom-btn ${showPips ? 'is-active' : ''}`}
             onClick={() => setShowPips((prev) => !prev)}
             aria-pressed={showPips}
-            aria-label="Mostrar la probabilidad de cada vértice"
-            title="Probabilidad de los vértices"
+            aria-label={t.board.odds}
+            title={t.board.oddsTitle}
           >
             <GameIcon name="pips" size={18} />
           </button>
@@ -1634,8 +1636,8 @@ export function HexBoard({
             type="button"
             className="zoom-btn"
             onClick={() => applyZoom(transform.scale * 1.2)}
-            aria-label="Acercar tablero"
-            title="Acercar"
+            aria-label={t.board.zoomIn}
+            title={t.board.zoomInTitle}
           >
             +
           </button>
@@ -1643,8 +1645,8 @@ export function HexBoard({
             type="button"
             className="zoom-btn"
             onClick={() => applyZoom(transform.scale / 1.2)}
-            aria-label="Alejar tablero"
-            title="Alejar"
+            aria-label={t.board.zoomOut}
+            title={t.board.zoomOutTitle}
           >
             −
           </button>
@@ -1653,8 +1655,8 @@ export function HexBoard({
               type="button"
               className="zoom-btn zoom-reset"
               onClick={resetView}
-              aria-label="Centrar tablero"
-              title="Centrar vista"
+              aria-label={t.board.centre}
+              title={t.board.centreTitle}
             >
               ⟲
             </button>

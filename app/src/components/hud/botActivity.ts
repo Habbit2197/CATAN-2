@@ -1,8 +1,8 @@
-import { CAPTAINS } from '../../core/captains.ts';
-import { TERRAIN_LABELS } from '../../core/gameEngine.ts';
-import { ENCLAVES } from '../../core/obsidianRules.ts';
 import type { GameState } from '../../core/types.ts';
 import type { GameIconName } from './GameIcons.tsx';
+import { CAPTAINS, ENCLAVES, getTerrainLabel } from '../../i18n/game.ts';
+import { getT } from '../../i18n/index.ts';
+import { localizeMessage } from '../../i18n/messages.ts';
 
 export interface BotActivity {
   /** Log id of the move, unique within a match. */
@@ -21,6 +21,7 @@ export interface BotActivity {
  * are skipped because they come in a quick burst.
  */
 export function describeBotActivity(prev: GameState, next: GameState): BotActivity | null {
+  const t = getT();
   const isSameMatch = next.nextLogId > prev.nextLogId;
   if (!isSameMatch || prev.phase === 'SETUP_ROUND_1' || prev.phase === 'SETUP_ROUND_2') {
     return null;
@@ -36,14 +37,14 @@ export function describeBotActivity(prev: GameState, next: GameState): BotActivi
       return {
         ...base,
         icon: 'spark',
-        text: ability.message,
+        text: localizeMessage(ability.message),
         accent: CAPTAINS[ability.captainId].accentColor,
       };
     }
     const find = next.lastDiscovery;
     if (find && find.playerId === player.id && find.id !== prev.lastDiscovery?.id) {
-      const names = find.hexIds.map((id) => TERRAIN_LABELS[next.board.hexesById[id].terrain]);
-      return { ...base, icon: 'compass', text: `Descubre ${names.join(' y ')}` };
+      const names = find.hexIds.map((id) => getTerrainLabel(next.board.hexesById[id].terrain));
+      return { ...base, icon: 'compass', text: t.botActivity.discovers(names.join(t.app.and)) };
     }
     if (player.stats.citiesBuilt > before.stats.citiesBuilt) {
       const enclave = Object.entries(next.buildings).find(
@@ -52,23 +53,23 @@ export function describeBotActivity(prev: GameState, next: GameState): BotActivi
       return {
         ...base,
         icon: enclave ?? 'citadel',
-        text: `Erige ${enclave ? ENCLAVES[enclave].withArticle : 'una Ciudadela'}`,
+        text: t.botActivity.raises(enclave ? ENCLAVES[enclave].withArticle : t.botActivity.aCitadel),
       };
     }
     if (player.stats.settlementsBuilt > before.stats.settlementsBuilt) {
-      return { ...base, icon: 'port', text: 'Funda un Puerto' };
+      return { ...base, icon: 'port', text: t.botActivity.port };
     }
     if (player.stats.roadsBuilt > before.stats.roadsBuilt) {
-      return { ...base, icon: 'road', text: 'Traza una Ruta' };
+      return { ...base, icon: 'road', text: t.botActivity.route };
     }
     if ((player.stats.shipsBuilt ?? 0) > (before.stats.shipsBuilt ?? 0)) {
-      return { ...base, icon: 'ship', text: 'Bota un Navío' };
+      return { ...base, icon: 'ship', text: t.botActivity.ship };
     }
     if (next.board.pirateHexId !== prev.board.pirateHexId && prev.players[prev.activePlayerIndex].id === player.id) {
-      return { ...base, icon: 'ship', text: 'Mueve el Buque Corsario' };
+      return { ...base, icon: 'ship', text: t.botActivity.pirate };
     }
     if (player.tideTokens < before.tideTokens) {
-      return { ...base, icon: 'trade', text: 'Canjea Fichas de Marea' };
+      return { ...base, icon: 'trade', text: t.botActivity.tide };
     }
     if (player.stats.tradesMade > before.stats.tradesMade) {
       const partner = next.players.find(
@@ -80,7 +81,7 @@ export function describeBotActivity(prev: GameState, next: GameState): BotActivi
       return {
         ...base,
         icon: 'trade',
-        text: partner ? `Comercia con ${partner.name.replace(' (IA)', '')}` : 'Comercia con la banca',
+        text: partner ? t.botActivity.tradePlayer(partner.name.replace(' (IA)', '')) : t.botActivity.tradeBank,
       };
     }
   }

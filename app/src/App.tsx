@@ -56,14 +56,11 @@ import {
 import {
   completeChapter,
   createCampaignGame,
-  getCampaignChapter,
   getChapterNumber,
-  getNextChapter,
   isCampaignComplete,
   settleStalledChapter,
 } from './core/campaign.ts';
 import type { CampaignChapterId, CampaignProgress } from './core/campaign.ts';
-import { CAPTAINS, getCaptainDef } from './core/captains.ts';
 import type { CaptainId } from './core/captains.ts';
 import {
   acceptPlayerTrade,
@@ -126,14 +123,12 @@ import {
 import type { ResourceCost } from './core/gameEngine.ts';
 import { getBoardSize, normalizeGameOptions } from './core/gameOptions.ts';
 import type { GameOptions } from './core/gameOptions.ts';
-import { TERRAIN_LABELS } from './core/gameEngine.ts';
 import { generateBoard, getBoardSizeOf } from './core/hexMath.ts';
 import {
   getProductionYield,
   getTideStatus,
   getTideTurns,
   hasObsidianRules,
-  TIDES,
 } from './core/obsidianRules.ts';
 import type {
   EnclaveType,
@@ -182,6 +177,9 @@ import {
   triggerHaptic,
 } from './utils/soundEffects.ts';
 import './App.css';
+import { CAPTAINS, TIDES, getCampaignChapter, getCaptainDef, getNextChapter, getTerrainLabel } from './i18n/game.ts';
+import { getT, showName, useT, withoutArticle } from './i18n/index.ts';
+import { localizeMessage } from './i18n/messages.ts';
 
 interface CampaignRun {
   readonly chapterId: CampaignChapterId;
@@ -200,26 +198,26 @@ interface BuildActionDef {
 const BUILD_ACTIONS: readonly BuildActionDef[] = [
   {
     id: 'road',
-    label: 'Trazar Ruta Marítima',
-    shortLabel: 'Ruta',
+    get label() { return getT().game.buildRoute; },
+    get shortLabel() { return getT().game.route; },
     cost: ROAD_COST,
   },
   {
     id: 'ship',
-    label: 'Botar Navío',
-    shortLabel: 'Navío',
+    get label() { return getT().game.buildShip; },
+    get shortLabel() { return getT().game.ship; },
     cost: SHIP_COST,
   },
   {
     id: 'settlement',
-    label: 'Fundar Puerto',
-    shortLabel: 'Puerto',
+    get label() { return getT().game.buildPort; },
+    get shortLabel() { return getT().game.port; },
     cost: SETTLEMENT_COST,
   },
   {
     id: 'city',
-    label: 'Erigir Ciudadela',
-    shortLabel: 'Ciudadela',
+    get label() { return getT().game.buildCitadel; },
+    get shortLabel() { return getT().game.citadel; },
     cost: CITY_COST,
   },
 ];
@@ -267,11 +265,11 @@ function mapCardTypeToVisual(type: ManeuverCardType): ManeuverKind {
 }
 
 const MANEUVER_TITLES: Readonly<Record<ManeuverCardType, string>> = {
-  knight: 'Vigía (Corsario)',
-  victory_point: 'Gran Expedición (+1 PV)',
-  road_building: 'Construcción de Rutas (2 gratis)',
-  year_of_plenty: 'Abundancia (+2 recursos)',
-  monopoly: 'Monopolio',
+  get knight() { return getT().game.lookout; },
+  get victory_point() { return getT().game.expedition; },
+  get road_building() { return getT().game.routeBuilding; },
+  get year_of_plenty() { return getT().game.plenty; },
+  get monopoly() { return getT().game.monopoly; },
 };
 
 /**
@@ -341,10 +339,10 @@ function playActionSound(action: MultiplayerGameAction): void {
 }
 
 const PIECE_LABELS: Readonly<Record<Exclude<BuildMode, null>, string>> = {
-  road: 'Ruta Marítima',
-  ship: 'Navío',
-  settlement: 'Puerto',
-  city: 'Ciudadela',
+  get road() { return getT().game.seaRoute; },
+  get ship() { return getT().game.ship; },
+  get settlement() { return getT().game.port; },
+  get city() { return getT().game.citadel; },
 };
 
 const PIECE_ICONS: Readonly<Record<Exclude<BuildMode, null>, GameIconName>> = {
@@ -375,6 +373,7 @@ function CardAndManeuverModal({
   ) => void;
   readonly onClose: () => void;
 }) {
+  const t = useT();
   const [previewFlipped, setPreviewFlipped] = useState(false);
   const [pickingForCard, setPickingForCard] = useState<ManeuverCard | null>(null);
   const [pickResA, setPickResA] = useState<ResourceType>('wood');
@@ -397,16 +396,16 @@ function CardAndManeuverModal({
         className="modal-card cards-modal"
         role="dialog"
         aria-modal="true"
-        aria-label="Cartas de costes y maniobras"
+        aria-label={t.game.cardsLabel}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
-          <h2>Maniobras ({state.maneuverDeck.length} en mazo)</h2>
+          <h2>{t.game.deck(state.maneuverDeck.length)}</h2>
           <button
             type="button"
             className="log-close-btn"
             onClick={onClose}
-            aria-label="Cerrar cartas"
+            aria-label={t.game.closeCards}
           >
             <GameIcon name="close" size={16} />
           </button>
@@ -415,7 +414,7 @@ function CardAndManeuverModal({
         <div className="cards-modal-section">
           <div className="maneuver-buy-row">
             <span className="trade-label">
-              Tu mano ({ownedUnplayed.length}) · Gran Vigía: {viewerPlayer.knightsPlayed}/3
+              {t.game.hand(ownedUnplayed.length, viewerPlayer.knightsPlayed)}
             </span>
             <button
               type="button"
@@ -423,7 +422,7 @@ function CardAndManeuverModal({
               disabled={!canBuy}
               onClick={onBuyManeuver}
             >
-              Comprar Maniobra (1 Cáñ · 1 Esp · 1 Obs)
+              {t.game.buyManeuver}
             </button>
           </div>
 
@@ -462,13 +461,13 @@ function CardAndManeuverModal({
                         }}
                       >
                         {canPlay
-                          ? 'Jugar'
+                          ? t.game.play
                           : sameTurnLocked
-                            ? 'Próx. turno'
-                            : 'Bloqueada'}
+                            ? t.game.nextTurn
+                            : t.game.blocked}
                       </button>
                     ) : (
-                      <span className="vp-hidden-tag">Oculta (+1 PV)</span>
+                      <span className="vp-hidden-tag">{t.game.hiddenCard}</span>
                     )}
                   </div>
                 );
@@ -478,7 +477,7 @@ function CardAndManeuverModal({
             <div className="maneuver-showcase">
               <div className="maneuver-controls">
                 <span className="trade-label">
-                  Toca la carta para voltear en 3D (dorso / anverso).
+                  {t.game.flipHint}
                 </span>
                 <button
                   type="button"
@@ -488,7 +487,7 @@ function CardAndManeuverModal({
                     setPreviewFlipped((p) => !p);
                   }}
                 >
-                  {previewFlipped ? 'Ver Dorso' : 'Voltear Carta'}
+                  {previewFlipped ? t.game.seeBack : t.game.flip}
                 </button>
               </div>
               <div className="maneuver-card-stage">
@@ -511,8 +510,8 @@ function CardAndManeuverModal({
           <div className="maneuver-picker-box">
             <strong>
               {pickingForCard.type === 'year_of_plenty'
-                ? 'Elige 2 recursos de la reserva:'
-                : 'Elige el recurso a monopolizar:'}
+                ? t.game.pickTwo
+                : t.game.pickMonopoly}
             </strong>
             <div className="trade-options">
               {RESOURCE_ORDER.map((res) => (
@@ -557,21 +556,21 @@ function CardAndManeuverModal({
                   onClose();
                 }}
               >
-                Confirmar Maniobra
+                {t.game.confirmManeuver}
               </button>
               <button
                 type="button"
                 className="top-btn victory-secondary-btn"
                 onClick={() => setPickingForCard(null)}
               >
-                Cancelar
+                {t.game.cancel}
               </button>
             </div>
           </div>
         )}
 
         <div className="cards-modal-section">
-          <span className="trade-label">Cartas de Coste</span>
+          <span className="trade-label">{t.game.costCards}</span>
           <div className="cost-cards-grid">
             {COST_CARD_ORDER.map((costType) => (
               <GameCard
@@ -597,6 +596,7 @@ function RobberStealModal({
   readonly activePlayer: GameState['players'][number];
   readonly onSelectVictim: (victimId: string, chosenResource?: ResourceType) => void;
 }) {
+  const t = useT();
   const isLookout = activePlayer.captainId === 'lookout';
   const victims = state.pendingStealVictimIds
     .map((id) => state.players.find((p) => p.id === id))
@@ -622,19 +622,19 @@ function RobberStealModal({
         className="modal-card"
         role="dialog"
         aria-modal="true"
-        aria-label="Elegir rival para saquear"
+        aria-label={t.game.chooseVictim}
       >
         <div className="modal-header">
           <h2>
-            {isLookout ? 'Ojo del Vigía · Robo Dirigido' : 'Abordaje del Corsario'}
+            {isLookout ? t.game.lookoutSteal : t.game.boarding}
           </h2>
         </div>
         <p className="modal-desc">
           {isLookout
-            ? 'Tu habilidad de El Vigía te permite elegir qué recurso específico robar de la mano rival:'
+            ? t.game.lookoutStealText
             : state.board.isArchipelago
-              ? 'Elige a qué navegante de esa isla o de esas aguas robar 1 carta aleatoria:'
-              : 'Elige a qué navegante con puerto o ciudadela en ese hexágono robar 1 carta aleatoria:'}
+              ? t.game.stealSeaText
+              : t.game.stealText}
         </p>
 
         {isLookout ? (
@@ -653,7 +653,7 @@ function RobberStealModal({
                       style={{ backgroundColor: v.color }}
                       aria-hidden="true"
                     />
-                    {v.name}
+                    {showName(v.name)}
                   </button>
                 ))}
               </div>
@@ -675,7 +675,7 @@ function RobberStealModal({
                       onClick={() => onSelectVictim(target.id, res)}
                     >
                       <ResourceIcon resource={res} size={18} />
-                      <span>Robar {RESOURCE_META[res].shortLabel}</span>
+                      <span>{t.game.steal(RESOURCE_META[res].shortLabel)}</span>
                     </button>
                   ))}
                 </div>
@@ -700,8 +700,8 @@ function RobberStealModal({
                     style={{ backgroundColor: victim.color }}
                     aria-hidden="true"
                   />
-                  <strong>{victim.name}</strong>
-                  <span className="steal-cards">{count} cartas</span>
+                  <strong>{showName(victim.name)}</strong>
+                  <span className="steal-cards">{t.game.cardCount(count)}</span>
                 </button>
               );
             })}
@@ -713,6 +713,7 @@ function RobberStealModal({
 }
 
 export function App() {
+  const t = useT();
   const mp = useMultiplayerGame();
   const [inviteCode, setInviteCode] = useState(() => readInviteCode(window.location.search));
   const dismissInvite = useCallback(() => {
@@ -936,10 +937,10 @@ export function App() {
       icon: 'trophy',
       tone: 'title',
       accent: '#e2c27a',
-      title: isPromoted ? `Nuevo rango: ${after.rank.name}` : climbed.length === 1 ? 'Nuevo trofeo' : 'Nuevos trofeos',
+      title: isPromoted ? getT().game.newRank(after.rank.name) : climbed.length === 1 ? getT().game.newTrophy : getT().game.newTrophies,
       message:
         climbed.map(({ trophy, tier }) => `${trophy.name}, ${TIER_LABELS[tier!]}`).join(' · ') ||
-        `Llevas ${after.xp} XP de navegante.`,
+        getT().game.xp(after.xp),
     });
   }, [campaign, gameState, isOnline, onlinePlayerId, onlineRoomCode, pushToast, tutorial]);
 
@@ -957,11 +958,11 @@ export function App() {
       icon: 'trophy',
       tone: 'title',
       accent: '#e2c27a',
-      title: fresh.length === 1 ? 'Nueva medalla' : `${fresh.length} medallas nuevas`,
+      title: fresh.length === 1 ? getT().game.newMedal : getT().game.newMedals(fresh.length),
       message: fresh
         .map((medal) => {
           const captainId = getCaptainUnlockedBy(medal.id);
-          return captainId ? `${medal.name}: ya puedes elegir a ${CAPTAINS[captainId].name}` : medal.name;
+          return captainId ? getT().game.opensCaptain(medal.name, CAPTAINS[captainId].name) : medal.name;
         })
         .join(' · '),
     });
@@ -1007,7 +1008,7 @@ export function App() {
       tone: 'ability',
       accent: captain.accentColor,
       title: `${captain.name} · ${owner?.name ?? ''}`,
-      message: ability.message,
+      message: localizeMessage(ability.message),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastAbilityId]);
@@ -1022,15 +1023,15 @@ export function App() {
     if (!find || !finder || finder.isBot) return;
     const names = find.hexIds.map((id) => {
       const hex = gameState?.board.hexesById[id];
-      return hex ? `${TERRAIN_LABELS[hex.terrain]}${hex.numberToken ? ` (${hex.numberToken})` : ''}` : '';
+      return hex ? `${getTerrainLabel(hex.terrain)}${hex.numberToken ? ` (${hex.numberToken})` : ''}` : '';
     });
     if (finder.id === viewerId) playCoinGain(find.hexIds.length);
     pushToast({
       icon: 'compass',
       tone: 'ability',
       accent: finder.color,
-      title: `${finder.name} disipa la niebla`,
-      message: `${names.join(' y ')} · +${find.hexIds.length} ${find.hexIds.length === 1 ? 'recurso' : 'recursos'}`,
+      title: getT().game.clearsFog(showName(finder.name)),
+      message: `${names.join(getT().app.and)} · +${find.hexIds.length} ${find.hexIds.length === 1 ? getT().game.oneResource : getT().game.resources}`,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastDiscoveryId]);
@@ -1048,7 +1049,7 @@ export function App() {
       icon: TIDE_ICONS[currentTide],
       tone: 'info',
       accent: '#7ac4be',
-      title: `Cambia la marea: ${TIDES[currentTide].name}`,
+      title: getT().game.tideChanges(TIDES[currentTide].name),
       message: TIDES[currentTide].effect,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1068,7 +1069,7 @@ export function App() {
       icon: 'trade',
       tone: 'info',
       accent: giver.color,
-      title: `${giver.name} cede cartas a ${receiver.name}`,
+      title: getT().game.givesCards(showName(giver.name), showName(receiver.name)),
       message: RESOURCE_ORDER.filter((res) => gift.cards[res] > 0)
         .map((res) => `${gift.cards[res]} ${RESOURCE_META[res].label}`)
         .join(' · '),
@@ -1087,14 +1088,14 @@ export function App() {
       const owner = gameState?.players.find((p) => p.id === ownerId);
       if (owner) {
         playTitleGained();
-        pushToast({ icon: 'trophy', tone: 'title', accent: owner.color, title: `${owner.name} conquista ${title}`, message: `${detail} · +2 PV` });
+        pushToast({ icon: 'trophy', tone: 'title', accent: owner.color, title: getT().game.titleWon(showName(owner.name), title), message: getT().game.titleWonText(detail) });
       } else if (previous) {
         const loser = gameState?.players.find((p) => p.id === previous);
-        pushToast({ icon: 'trophy', tone: 'info', accent: '#a8a29e', title: `${title} queda vacante`, message: loser ? `${loser.name} pierde 2 PV` : undefined });
+        pushToast({ icon: 'trophy', tone: 'info', accent: '#a8a29e', title: getT().game.titleVacant(title), message: loser ? getT().game.titleLost(showName(loser.name)) : undefined });
       }
     };
-    announce(routeOwnerId, prev.route, 'la Gran Ruta Comercial', `${gameState?.longestRoadLength ?? 0} tramos`);
-    announce(armyOwnerId, prev.army, 'el Mayor Ejército', `${gameState?.largestArmySize ?? 0} vigías`);
+    announce(routeOwnerId, prev.route, getT().game.theTradeRoute, getT().game.stretches(gameState?.longestRoadLength ?? 0));
+    announce(armyOwnerId, prev.army, getT().game.theArmy, getT().game.lookouts(gameState?.largestArmySize ?? 0));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [routeOwnerId, armyOwnerId]);
 
@@ -1116,7 +1117,7 @@ export function App() {
   useEffect(() => {
     if (!mp.error || !mp.gameState) return;
     playError();
-    pushToast({ icon: 'compass', tone: 'error', accent: '#f87171', title: 'Acción no válida', message: mp.error });
+    pushToast({ icon: 'compass', tone: 'error', accent: '#f87171', title: getT().game.invalid, message: localizeMessage(mp.error) });
     mp.clearError();
   }, [mp, pushToast]);
 
@@ -1280,8 +1281,8 @@ export function App() {
       icon: 'volcano',
       tone: 'info',
       accent: '#e2c27a',
-      title: `Capítulo ${getChapterNumber(chapterId)}: ${title}`,
-      message: `Llega a ${victoryTarget} PV antes que ${rivals.length === 1 ? 'tu rival' : `tus ${rivals.length} rivales`}.`,
+      title: t.game.chapter(getChapterNumber(chapterId), title),
+      message: t.game.chapterGoal(victoryTarget, rivals.length === 1 ? t.game.oneRival : t.game.rivals(rivals.length)),
     });
   };
 
@@ -1440,8 +1441,8 @@ export function App() {
         icon: 'compass',
         tone: 'error',
         accent: '#f87171',
-        title: 'Acción no válida',
-        message: err instanceof Error ? err.message : undefined,
+        title: t.game.invalid,
+        message: err instanceof Error ? localizeMessage(err.message) : undefined,
       });
       return;
     }
@@ -1833,10 +1834,10 @@ export function App() {
 
   const phaseLabel =
     gameState.phase === 'SETUP_ROUND_1'
-      ? 'Inicio 1/2'
+      ? t.game.setup1
       : gameState.phase === 'SETUP_ROUND_2'
-        ? 'Inicio 2/2'
-        : `Turno ${gameState.turnNumber}`;
+        ? t.game.setup2
+        : t.game.turn(gameState.turnNumber);
 
   const isSpecialBuild = gameState.phase === 'SPECIAL_BUILD';
   const pendingDiscards = getPendingDiscards(gameState);
@@ -1860,27 +1861,27 @@ export function App() {
   const phaseInfo: PhaseInfo = (() => {
     if (isOnline && !mp.connected) {
       return {
-        step: 'Sin conexión',
-        title: 'Reconectando…',
-        hint: 'Tu puesto en la partida está guardado',
+        step: t.game.noConnection,
+        title: t.game.reconnecting,
+        hint: t.game.seatKept,
         icon: 'compass',
         tone: 'alert',
       };
     }
     if (gameState.phase === 'GAME_OVER') {
-      return { step: 'Fin de la travesía', title: 'Partida finalizada', icon: 'trophy', tone: 'waiting' };
+      return { step: t.game.voyageEnd, title: t.game.matchOver, icon: 'trophy', tone: 'waiting' };
     }
     if (gameState.phase === 'MOVE_ROBBER' && discardNames.length > 0) {
       return viewerOwes !== undefined
-        ? { step: 'Evento de 7', title: `Descarta ${viewerOwes} cartas`, hint: 'La mitad de tu mano, redondeando hacia abajo', icon: 'discard', tone: 'alert' }
-        : { step: 'Evento de 7', title: 'Esperando descartes', hint: discardNames.join(', '), icon: 'hourglass', tone: 'waiting' };
+        ? { step: t.game.seven, title: t.game.discard(viewerOwes), hint: t.game.discardHint, icon: 'discard', tone: 'alert' }
+        : { step: t.game.seven, title: t.game.waitDiscards, hint: discardNames.join(', '), icon: 'hourglass', tone: 'waiting' };
     }
     if (gameState.phase === 'CHOOSE_RESOURCE') {
       return isletChoices[hudPlayer.id] !== undefined
-        ? { step: 'Islote de Obsidiana', title: 'Elige tu recurso', icon: 'hand', tone: 'mine' }
+        ? { step: t.game.islet, title: t.game.chooseResource, icon: 'hand', tone: 'mine' }
         : {
-            step: 'Islote de Obsidiana',
-            title: 'Esperando elección',
+            step: t.game.islet,
+            title: t.game.waitChoice,
             hint: gameState.players
               .filter((p) => isletChoices[p.id] !== undefined)
               .map((p) => p.name.replace(' (IA)', ''))
@@ -1890,25 +1891,26 @@ export function App() {
           };
     }
     if (!isMyTurn) {
+      const shortName = activePlayer.name.replace(' (IA)', '');
       return {
-        step: isSpecialBuild ? 'Construcción Especial' : phaseLabel,
-        title: `${isSpecialBuild ? 'Construye' : 'Turno de'} ${activePlayer.name.replace(' (IA)', '')}`,
-        hint: activePlayer.isBot ? 'La IA está pensando…' : undefined,
+        step: isSpecialBuild ? t.game.specialBuild : phaseLabel,
+        title: isSpecialBuild ? t.game.builds(shortName) : t.game.turnOf(shortName),
+        hint: activePlayer.isBot ? t.game.aiThinking : undefined,
         icon: 'hourglass',
         tone: 'waiting',
       };
     }
     if (isSetupPhase) {
       return gameState.setupStep === 'SETTLEMENT'
-        ? { step: `Despliegue inicial · ${phaseLabel}`, title: 'Funda un puerto', hint: isArchipelago ? 'En una isla principal: a las exteriores se llega en navío' : 'Toca un vértice iluminado', icon: 'port', tone: 'mine' }
-        : { step: `Despliegue inicial · ${phaseLabel}`, title: 'Traza una ruta', hint: 'Junto al puerto que acabas de fundar', icon: 'road', tone: 'mine' };
+        ? { step: t.game.deploy(phaseLabel), title: t.game.foundPort, hint: isArchipelago ? t.game.foundPortSea : t.game.foundPortHint, icon: 'port', tone: 'mine' }
+        : { step: t.game.deploy(phaseLabel), title: t.game.layRoute, hint: t.game.layRouteHint, icon: 'road', tone: 'mine' };
     }
     if (gameState.phase === 'ROLL_DICE') {
       return {
         step: phaseLabel,
-        title: 'Tira los dados',
+        title: t.game.rollDice,
         hint: getPlayableManeuverCards(gameState).some((c) => c.type === 'knight')
-          ? 'Puedes jugar un Vigía antes de tirar'
+          ? t.game.lookoutFirst
           : undefined,
         icon: 'dice',
         tone: 'mine',
@@ -1917,44 +1919,44 @@ export function App() {
     if (gameState.phase === 'MOVE_ROBBER') {
       const hasFortress = Object.values(gameState.buildings).some((b) => b.enclave === 'fortress');
       return gameState.pendingStealVictimIds.length > 0
-        ? { step: 'Corsario', title: 'Elige a quién robar', icon: 'corsair', tone: 'alert' }
+        ? { step: t.game.corsair, title: t.game.chooseRob, icon: 'corsair', tone: 'alert' }
         : isArchipelago
           ? {
-              step: 'Corsario',
-              title: isPirateChosen ? 'Mueve el Buque Corsario' : 'Mueve el corsario terrestre',
+              step: t.game.corsair,
+              title: isPirateChosen ? t.game.movePirate : t.game.moveLand,
               hint: hasFortress
-                ? 'Las Fortalezas protegen las losetas que tocan'
+                ? t.game.fortresses
                 : isPirateChosen
-                ? 'Toca aguas marcadas: nadie botará navíos en sus bordes'
-                : 'Toca una isla marcada: bloquea su producción',
+                ? t.game.pirateHint
+                : t.game.landHint,
               icon: isPirateChosen ? 'ship' : 'corsair',
               tone: 'alert',
             }
-          : { step: 'Corsario', title: 'Mueve el ladrón', hint: hasFortress ? 'Las Fortalezas protegen las losetas que tocan' : 'Toca un hexágono marcado: bloquea su producción', icon: 'corsair', tone: 'alert' };
+          : { step: t.game.corsair, title: t.game.moveThief, hint: hasFortress ? t.game.fortresses : t.game.thiefHint, icon: 'corsair', tone: 'alert' };
     }
     if (gameState.freeRoadsRemaining > 0) {
       return {
-        step: 'Construcción de Rutas',
-        title: `Coloca ${gameState.freeRoadsRemaining} ruta(s) gratis`,
-        hint: isArchipelago ? 'Pueden ser rutas o navíos' : undefined,
+        step: t.game.routeBuildingStep,
+        title: t.game.freeRoutes(gameState.freeRoadsRemaining),
+        hint: isArchipelago ? t.game.routesOrShips : undefined,
         icon: effectiveBuildMode === 'ship' ? 'ship' : 'road',
         tone: 'mine',
       };
     }
     if (buildMode) {
       return {
-        step: 'Construcción',
-        title: `Coloca tu ${PIECE_LABELS[buildMode].split(' ')[0].toLowerCase()}`,
-        hint: coarse ? 'Toca un punto iluminado y confirma' : 'Haz clic en un punto iluminado',
+        step: t.game.building,
+        title: t.game.place(BUILD_ACTIONS.find(({ id }) => id === buildMode)?.shortLabel.toLowerCase() ?? ''),
+        hint: coarse ? t.game.tapConfirm : t.game.clickSpot,
         icon: PIECE_ICONS[buildMode],
         tone: 'mine',
       };
     }
     if (isSpecialBuild) {
       return {
-        step: 'Construcción Especial',
-        title: 'Construye o pasa',
-        hint: 'También puedes comprar cartas',
+        step: t.game.specialBuild,
+        title: t.game.buildOrPass,
+        hint: t.game.canBuyCards,
         icon: 'anchor',
         tone: 'mine',
       };
@@ -1962,19 +1964,19 @@ export function App() {
     if (highlightedHexIds.length > 0 && gameState.lastRoll) {
       return {
         step: phaseLabel,
-        title: `¡Salió ${gameState.lastRoll.total}!`,
+        title: t.game.rolled(gameState.lastRoll.total),
         hint:
           payingHexCount === 0
-            ? 'Nadie tiene puertos en esas islas'
-            : `${payingHexCount} ${payingHexCount === 1 ? 'isla produce' : 'islas producen'}`,
+            ? t.game.nobodyThere
+            : `${payingHexCount} ${payingHexCount === 1 ? t.game.oneProduces : t.game.produce}`,
         icon: 'dice',
         tone: 'mine',
       };
     }
     return {
       step: phaseLabel,
-      title: 'Construye o comercia',
-      hint: 'Toca un vértice o arista',
+      title: t.game.buildOrTrade,
+      hint: t.game.tapBoard,
       icon: 'anchor',
       tone: 'mine',
     };
@@ -2048,7 +2050,7 @@ export function App() {
         <div className="top-player-group">
           <div
             className="player-pill"
-            aria-label={`Navegante activo: ${activePlayer.name}`}
+            aria-label={t.game.activeNavigator(showName(activePlayer.name))}
           >
             <span
               className="player-dot"
@@ -2060,7 +2062,7 @@ export function App() {
                 {phaseLabel}
                 {isOnline && mp.room ? ` · ${mp.room.code}` : ''}
               </span>
-              <strong className="player-name">{activePlayer.name}</strong>
+              <strong className="player-name">{showName(activePlayer.name)}</strong>
             </div>
           </div>
 
@@ -2069,7 +2071,7 @@ export function App() {
             className="captain-hud-pill"
             style={{ borderColor: hudCaptain.accentColor, color: hudCaptain.accentColor }}
             aria-haspopup="dialog"
-            aria-label={`Tu Capitán: ${hudCaptain.name}`}
+            aria-label={t.game.yourCaptain(hudCaptain.name)}
             onClick={() => {
               playCardFlip();
               setIsCaptainInfoOpen(true);
@@ -2078,7 +2080,7 @@ export function App() {
           >
             <CaptainEmblem captainId={hudPlayer.captainId} size={18} />
             <strong style={{ color: hudCaptain.accentColor }}>
-              {hudCaptain.name.replace(/^(La|El) /, '')}
+              {withoutArticle(hudCaptain.name)}
             </strong>
             <span className="captain-hud-badge">{hudCaptain.shortBadge}</span>
           </button>
@@ -2087,13 +2089,11 @@ export function App() {
         <div className="top-badges-group">
           <div
             className="vp-pill"
-            aria-label={`${sidePoints} de ${gameState.victoryTarget} puntos de victoria${
-              hudPlayer.teamId ? ' entre tu equipo' : ''
-            }`}
+            aria-label={t.game.sidePoints(sidePoints, gameState.victoryTarget, hudPlayer.teamId ? t.game.teamShare : '')}
           >
             <span className="vp-value">{sidePoints}</span>
             <span className="vp-sep">/</span>
-            <span className="vp-target">{gameState.victoryTarget} PV</span>
+            <span className="vp-target">{t.game.targetPoints(gameState.victoryTarget)}</span>
           </div>
 
           {tide && (
@@ -2110,10 +2110,10 @@ export function App() {
             className={`tide-pill ${
               hudPlayer.tideTokens >= TIDE_TRADE_COST ? 'is-ready' : ''
             }`}
-            title={`Fichas de Marea: ${hudPlayer.tideTokens} (canje 3:1)`}
+            title={t.game.tideTokens(hudPlayer.tideTokens)}
           >
             <GameIcon name="token" size={14} />
-            <span className="tide-pill-label">Fichas</span>
+            <span className="tide-pill-label">{t.game.tokens}</span>
             <strong>{hudPlayer.tideTokens}</strong>
           </div>
         </div>
@@ -2129,8 +2129,8 @@ export function App() {
               setIsCardsOpen((prev) => !prev);
             }}
             aria-expanded={isCardsOpen}
-            aria-label="Cartas de costes y maniobras"
-            title="Cartas y Maniobras"
+            aria-label={t.game.cardsLabel}
+            title={t.game.cardsTitle}
           >
             <svg
               width="16"
@@ -2147,7 +2147,7 @@ export function App() {
               <path d="M9 8h6" />
               <path d="M9 12h6" />
             </svg>
-            <span className="top-btn-label">Cartas</span>
+            <span className="top-btn-label">{t.game.cards}</span>
           </button>
 
           <button
@@ -2158,11 +2158,11 @@ export function App() {
               setIsLogOpen((prev) => !prev);
             }}
             aria-expanded={isLogOpen}
-            aria-label="Bitácora de la partida"
-            title="Bitácora"
+            aria-label={t.game.logLabel}
+            title={t.game.log}
           >
             <GameIcon name="scroll" size={17} />
-            <span className="top-btn-label">Bitácora</span>
+            <span className="top-btn-label">{t.game.log}</span>
           </button>
 
           <button
@@ -2177,8 +2177,8 @@ export function App() {
                 handleRegenerateMap();
               }
             }}
-            aria-label={isOnline ? 'Salir de la sala' : campaign ? 'Salir del capítulo' : 'Regenerar mapa'}
-            title={isOnline || campaign ? 'Salir' : 'Nuevo mapa'}
+            aria-label={isOnline ? t.game.leaveRoom : campaign ? t.game.leaveChapter : t.game.newMapLabel}
+            title={isOnline || campaign ? t.game.leave : t.game.newMap}
           >
             <svg
               width="16"
@@ -2196,7 +2196,7 @@ export function App() {
               <path d="M21 12a9 9 0 0 1-15.5 6.3L3 16" />
               <path d="M8 16H3v5" />
             </svg>
-            <span className="top-btn-label">{isOnline || campaign ? 'Salir' : 'Mapa'}</span>
+            <span className="top-btn-label">{isOnline || campaign ? t.game.leave : t.game.map}</span>
           </button>
         </div>
       </header>
@@ -2209,7 +2209,7 @@ export function App() {
             <ReactionBubble
               key={reaction.key}
               playerId={sender.id}
-              playerName={sender.name}
+              playerName={showName(sender.name)}
               reactionId={reaction.reactionId}
               color={sender.color}
             />
@@ -2225,7 +2225,7 @@ export function App() {
       )}
 
       {/* Central ~70% Board Stage */}
-      <main className="board-stage" aria-label="Tablero del archipiélago">
+      <main className="board-stage" aria-label={t.game.boardLabel}>
         <HexBoard
           board={gameState.board}
           highlightedHexIds={highlightedHexIds}
@@ -2264,7 +2264,7 @@ export function App() {
           <div className="overlay-pills-col">
             <PhaseBar info={phaseInfo}>
               {isChoosingCorsair && (
-                <span className="cartographer-choice" role="group" aria-label="Qué corsario mueves">
+                <span className="cartographer-choice" role="group" aria-label={t.game.whichCorsair}>
                   {[false, true].map((isPirate) => (
                     <button
                       key={isPirate ? 'pirate' : 'robber'}
@@ -2276,7 +2276,7 @@ export function App() {
                         setIsPirateChosen(isPirate);
                       }}
                     >
-                      {isPirate ? 'Buque' : 'Terrestre'}
+                      {isPirate ? t.game.pirate : t.game.land}
                     </button>
                   ))}
                 </span>
@@ -2292,14 +2292,14 @@ export function App() {
                       className={`kind-pill ${cartographerWaive === 'wood' ? 'is-active' : ''}`}
                       onClick={() => setCartographerWaive('wood')}
                     >
-                      Ahorrar Teca
+                      {t.game.saveTeak}
                     </button>
                     <button
                       type="button"
                       className={`kind-pill ${cartographerWaive === 'brick' ? 'is-active' : ''}`}
                       onClick={() => setCartographerWaive('brick')}
                     >
-                      Ahorrar Piedra
+                      {t.game.saveStone}
                     </button>
                   </span>
                 )}
@@ -2315,7 +2315,7 @@ export function App() {
                       setPendingPlacement(null);
                     }}
                   >
-                    Cancelar
+                    {t.game.cancel}
                   </button>
                 )}
             </PhaseBar>
@@ -2331,26 +2331,26 @@ export function App() {
 
         {/* Ghost-piece confirmation (touch) */}
         {pendingPlacement && isMyTurn && !needsEnclave(pendingPlacement) && (
-          <div className="placement-confirm" role="group" aria-label="Confirmar construcción">
+          <div className="placement-confirm" role="group" aria-label={t.game.confirmBuild}>
             <span className="placement-confirm-label">
               <GameIcon
                 name={PIECE_ICONS[pendingPlacement.piece]}
                 size={16}
               />
-              ¿{PIECE_LABELS[pendingPlacement.piece]} aquí?
+              {t.game.here(PIECE_LABELS[pendingPlacement.piece])}
             </span>
             <button
               type="button"
               className="placement-confirm-btn"
               onClick={() => commitPlacement(pendingPlacement)}
             >
-              Confirmar
+              {t.game.confirm}
             </button>
             <button
               type="button"
               className="placement-cancel-btn"
               onClick={() => setPendingPlacement(null)}
-              aria-label="Cancelar colocación"
+              aria-label={t.game.cancelPlacement}
             >
               <GameIcon name="close" size={16} />
             </button>
@@ -2405,12 +2405,12 @@ export function App() {
       </main>
 
       {/* Bottom Player HUD with Fanned Physical Cards */}
-      <footer className="player-hud" aria-label="Panel del navegante">
+      <footer className="player-hud" aria-label={t.game.hudLabel}>
         <div className="hud-inner">
           <div
             className="card-fan"
             role="region"
-            aria-label="Mano de cartas físicas"
+            aria-label={t.game.handLabel}
             onPointerMove={handleFanPointerMove}
             onPointerLeave={resetFanTilt}
           >
@@ -2444,7 +2444,7 @@ export function App() {
           <div
             className={`quick-actions ${isArchipelago ? 'has-ships' : ''}`}
             role="group"
-            aria-label="Acciones rápidas"
+            aria-label={t.game.quickActions}
           >
             {BUILD_ACTIONS.filter((action) => isArchipelago || action.id !== 'ship').map((action) => {
               const disabled = isBuildDisabled(action.id);
@@ -2473,7 +2473,7 @@ export function App() {
                     {action.shortLabel}
                     <span
                       className={`action-stock ${remainingByAction[action.id] === 0 ? 'is-empty' : ''}`}
-                      title={`${remainingByAction[action.id]} en reserva`}
+                      title={t.game.inReserve(remainingByAction[action.id])}
                     >
                       ×{remainingByAction[action.id]}
                     </span>
@@ -2506,9 +2506,9 @@ export function App() {
                 setCounterPrefill(null);
                 setIsTradeOpen(true);
               }}
-              title="Comercio entre jugadores, puertos y Fichas de Marea"
+              title={t.game.tradeTitle}
             >
-              <span className="action-title">Comercio</span>
+              <span className="action-title">{t.game.trade}</span>
               <span className="action-cost">
                 <span
                   className={`cost-chip ${
@@ -2519,14 +2519,14 @@ export function App() {
                       : 'is-missing'
                   }`}
                 >
-                  2 toques
+                  {t.game.twoTaps}
                 </span>
               </span>
             </button>
           </div>
 
           {quickTrades.length > 0 && (
-            <div className="quick-trades" role="group" aria-label="Cambios rápidos con puertos y banca">
+            <div className="quick-trades" role="group" aria-label={t.game.quickTrades}>
               {quickTrades.map((qt) => (
                 <button
                   key={`${qt.give}>${qt.receive}`}
@@ -2539,7 +2539,7 @@ export function App() {
                       receiveResource: qt.receive,
                     })
                   }
-                  title={`Cambio ${qt.ratio}:1 para completar ${qt.goalLabel}`}
+                  title={t.game.quickTrade(qt.ratio, qt.goalLabel)}
                 >
                   <GameIcon name="trade" size={13} />
                   <span>{qt.ratio}</span>
@@ -2564,8 +2564,10 @@ export function App() {
                 disabled
               >
                 {activePlayer.isBot
-                  ? `${activePlayer.name} pensando...`
-                  : `${isSpecialBuild ? 'Construye' : 'Turno de'} ${activePlayer.name}`}
+                  ? t.game.thinking(showName(activePlayer.name))
+                  : isSpecialBuild
+                    ? t.game.builds(showName(activePlayer.name))
+                    : t.game.turnOf(showName(activePlayer.name))}
               </button>
             ) : gameState.phase === 'ROLL_DICE' || isRollingDice ? (
               <button
@@ -2574,7 +2576,7 @@ export function App() {
                 disabled={isRollingDice}
                 onClick={handleRollDice}
               >
-                {isRollingDice ? 'Lanzando...' : 'Tirar dados'}
+                {isRollingDice ? t.game.rolling : t.game.roll}
               </button>
             ) : isBuildPhase(gameState.phase) ? (
               <button
@@ -2583,7 +2585,7 @@ export function App() {
                 className="primary-cta-btn cta-end-turn"
                 onClick={handleEndTurn}
               >
-                {isSpecialBuild ? 'Pasar' : 'Terminar turno'}
+                {isSpecialBuild ? t.game.pass : t.game.endTurn}
               </button>
             ) : (
               <button
@@ -2593,15 +2595,15 @@ export function App() {
               >
                 {gameState.phase === 'MOVE_ROBBER'
                   ? discardNames.length > 0
-                    ? 'Esperando descartes'
-                    : 'Mueve el Corsario'
+                    ? t.game.waitDiscards
+                    : t.game.moveCorsair
                   : gameState.phase === 'CHOOSE_RESOURCE'
-                    ? 'Esperando elección'
+                    ? t.game.waitChoice
                   : gameState.phase === 'GAME_OVER'
-                    ? 'Partida finalizada'
+                    ? t.game.matchOver
                     : gameState.setupStep === 'SETTLEMENT'
-                      ? 'Funda puerto inicial'
-                      : 'Traza ruta inicial'}
+                      ? t.game.setupPort
+                      : t.game.setupRoute}
               </button>
             )}
           </div>
@@ -2637,7 +2639,7 @@ export function App() {
             className="captain-sheet"
             role="dialog"
             aria-modal="true"
-            aria-label={`Capitán de ${hudPlayer.name}`}
+            aria-label={t.game.captainOf(showName(hudPlayer.name))}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="captain-sheet-sway">
@@ -2648,11 +2650,11 @@ export function App() {
             <p className="captain-sheet-status">
               {(hudPlayer.captainId === 'cartographer' && hudPlayer.captainRoadDiscountUsed) ||
               (hudPlayer.captainId === 'forger' && hudPlayer.captainCityDiscountUsed)
-                ? 'Habilidad ya utilizada en esta partida'
+                ? t.game.usedMatch
                 : hudPlayer.captainId === 'shipowner' &&
                     hudPlayer.captainUsedOnTurn === gameState.turnSequence
-                  ? 'Habilidad ya utilizada en este turno'
-                  : 'Habilidad disponible'}
+                  ? t.game.usedTurn
+                  : t.game.available}
             </p>
             <button
               type="button"
@@ -2660,7 +2662,7 @@ export function App() {
               autoFocus
               onClick={() => setIsCaptainInfoOpen(false)}
             >
-              Cerrar
+              {t.game.close}
             </button>
           </div>
         </div>

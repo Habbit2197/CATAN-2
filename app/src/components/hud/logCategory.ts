@@ -1,4 +1,5 @@
 import type { GameIconName } from './GameIcons.tsx';
+import { getT } from '../../i18n/index.ts';
 
 export type LogCategory = 'roll' | 'build' | 'corsair' | 'trade' | 'card' | 'honour';
 
@@ -7,12 +8,12 @@ export const LOG_CATEGORIES: readonly {
   readonly label: string;
   readonly icon: GameIconName;
 }[] = [
-  { id: 'roll', label: 'Tiradas', icon: 'dice' },
-  { id: 'build', label: 'Obras', icon: 'port' },
-  { id: 'corsair', label: 'Corsario', icon: 'corsair' },
-  { id: 'trade', label: 'Comercio', icon: 'trade' },
-  { id: 'card', label: 'Cartas', icon: 'card' },
-  { id: 'honour', label: 'Títulos', icon: 'trophy' },
+  { id: 'roll', get label() { return getT().logCategories.roll; }, icon: 'dice' },
+  { id: 'build', get label() { return getT().logCategories.build; }, icon: 'port' },
+  { id: 'corsair', get label() { return getT().logCategories.corsair; }, icon: 'corsair' },
+  { id: 'trade', get label() { return getT().logCategories.trade; }, icon: 'trade' },
+  { id: 'card', get label() { return getT().logCategories.card; }, icon: 'card' },
+  { id: 'honour', get label() { return getT().logCategories.honour; }, icon: 'trophy' },
 ];
 
 /** The verb that opens each engine message decides; the first match wins. */

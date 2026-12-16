@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { getReactionText, REACTION_COOLDOWN_MS, REACTIONS } from '../../core/reactions.ts';
+import { REACTION_COOLDOWN_MS } from '../../core/reactions.ts';
 import type { ReactionId } from '../../core/reactions.ts';
 import { playUiTap } from '../../utils/soundEffects.ts';
 import { GameIcon } from './GameIcons.tsx';
+import { REACTION_IDS, getReactionText } from '../../i18n/game.ts';
+import { useT } from '../../i18n/index.ts';
 
 /** Button with the six quick messages. */
 export function ReactionPicker({
@@ -13,6 +15,7 @@ export function ReactionPicker({
   readonly disabled: boolean;
   readonly onSend: (reactionId: ReactionId) => void;
 }) {
+  const t = useT();
   const [isOpen, setIsOpen] = useState(false);
   const [isResting, setIsResting] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -45,8 +48,8 @@ export function ReactionPicker({
         type="button"
         className={`reaction-toggle ${isOpen ? 'is-active' : ''}`}
         aria-expanded={isOpen}
-        aria-label="Avisos rápidos a la mesa"
-        title="Avisos rápidos"
+        aria-label={t.reactionMenu.label}
+        title={t.reactionMenu.title}
         disabled={disabled || isResting}
         onClick={() => {
           playUiTap();
@@ -56,19 +59,19 @@ export function ReactionPicker({
         <GameIcon name="speech" size={20} />
       </button>
       {isOpen && (
-        <div className="reaction-menu" role="group" aria-label="Elige un aviso">
-          {REACTIONS.map((reaction) => (
+        <div className="reaction-menu" role="group" aria-label={t.reactionMenu.choose}>
+          {REACTION_IDS.map((id) => (
             <button
-              key={reaction.id}
+              key={id}
               type="button"
               onClick={() => {
                 playUiTap();
-                onSend(reaction.id);
+                onSend(id);
                 setIsOpen(false);
                 setIsResting(true);
               }}
             >
-              {reaction.text}
+              {getReactionText(id)}
             </button>
           ))}
         </div>

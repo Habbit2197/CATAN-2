@@ -1,4 +1,5 @@
 import { Capacitor } from '@capacitor/core';
+import { getT } from '../i18n/index.ts';
 
 const ROOM_PARAM = 'room';
 
@@ -38,14 +39,15 @@ export type ShareResult = 'shared' | 'copied' | 'cancelled' | 'failed';
 
 /** Share sheet on touch devices, clipboard on the rest. */
 export async function shareInvite(code: string): Promise<ShareResult> {
+  const t = getT();
   const base = getPublicBaseUrl();
   const url = base ? buildInviteUrl(code, base) : null;
-  const text = `Únete a mi sala ${code} en Kharos: Islas de Obsidiana.`;
+  const text = t.invite.text(code);
   const isTouch = window.matchMedia('(pointer: coarse)').matches;
 
   if (isTouch && typeof navigator.share === 'function') {
     try {
-      await navigator.share({ title: 'Kharos: Islas de Obsidiana', text, ...(url ? { url } : {}) });
+      await navigator.share({ title: t.invite.shareTitle, text, ...(url ? { url } : {}) });
       return 'shared';
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return 'cancelled';

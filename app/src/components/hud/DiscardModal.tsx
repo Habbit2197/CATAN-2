@@ -5,6 +5,7 @@ import type { GameState, PlayerState, ResourceHand, ResourceType } from '../../c
 import { GameCard } from '../GameCard.tsx';
 import { RESOURCE_META, RESOURCE_ORDER } from '../resourceMeta.ts';
 import { GameIcon } from './GameIcons.tsx';
+import { useT } from '../../i18n/index.ts';
 
 /**
  * Multi-card discard after a 7: tap a card to move one copy to the discard
@@ -21,6 +22,7 @@ export function DiscardModal({
   readonly owed: number;
   readonly onConfirm: (discard: ResourceHand) => void;
 }) {
+  const t = useT();
   const [selection, setSelection] = useState<Record<ResourceType, number>>(() => ({
     ...createEmptyHand(),
   }));
@@ -38,19 +40,18 @@ export function DiscardModal({
 
   return (
     <div className="modal-backdrop">
-      <div className="modal-card discard-modal" role="dialog" aria-modal="true" aria-label="Descartar cartas">
+      <div className="modal-card discard-modal" role="dialog" aria-modal="true" aria-label={t.discard.label}>
         <div className="modal-header">
           <h2>
-            <GameIcon name="discard" size={18} /> El corsario acecha
+            <GameIcon name="discard" size={18} /> {t.discard.title}
           </h2>
           <span className={`discard-counter ${remaining === 0 ? 'is-done' : ''}`}>
             {picked}/{owed}
           </span>
         </div>
         <p className="modal-desc">
-          {player.name}, tienes {getTotalResourceCards(player.resources)} cartas: descarta{' '}
-          <strong>{owed}</strong> (la mitad, redondeando hacia abajo). Toca una carta para
-          apartarla.
+          {t.discard.have(player.name, getTotalResourceCards(player.resources))}{' '}
+          <strong>{owed}</strong> {t.discard.half}
         </p>
 
         <div className="discard-hand">
@@ -72,7 +73,7 @@ export function DiscardModal({
 
         <div className="discard-pile" aria-live="polite">
           {picked === 0 ? (
-            <span className="discard-empty">Pila de descarte vacía</span>
+            <span className="discard-empty">{t.discard.empty}</span>
           ) : (
             RESOURCE_ORDER.filter((res) => selection[res] > 0).map((res) => (
               <button
@@ -81,7 +82,7 @@ export function DiscardModal({
                 className="discard-chip"
                 style={{ borderColor: RESOURCE_META[res].border }}
                 onClick={() => remove(res)}
-                aria-label={`Devolver 1 ${RESOURCE_META[res].label}`}
+                aria-label={t.discard.giveBack(RESOURCE_META[res].label)}
               >
                 {RESOURCE_META[res].shortLabel} ×{selection[res]}
                 <span aria-hidden="true">↺</span>
@@ -97,15 +98,15 @@ export function DiscardModal({
             disabled={remaining !== 0}
             onClick={() => onConfirm(selection)}
           >
-            {remaining === 0 ? `Descartar ${owed}` : `Elige ${remaining} más`}
+            {remaining === 0 ? t.discard.confirm(owed) : t.discard.more(remaining)}
           </button>
           <button
             type="button"
             className="top-btn victory-secondary-btn"
             onClick={() => setSelection({ ...decideBotDiscard(state, player.id) })}
-            title="Propone un descarte que protege tu próxima construcción"
+            title={t.discard.suggestTitle}
           >
-            Sugerir
+            {t.discard.suggest}
           </button>
         </div>
       </div>
