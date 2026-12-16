@@ -1,5 +1,6 @@
 import { CAPTAINS } from '../../core/captains.ts';
 import { TERRAIN_LABELS } from '../../core/gameEngine.ts';
+import { ENCLAVES } from '../../core/obsidianRules.ts';
 import type { GameState } from '../../core/types.ts';
 import type { GameIconName } from './GameIcons.tsx';
 
@@ -45,13 +46,26 @@ export function describeBotActivity(prev: GameState, next: GameState): BotActivi
       return { ...base, icon: 'compass', text: `Descubre ${names.join(' y ')}` };
     }
     if (player.stats.citiesBuilt > before.stats.citiesBuilt) {
-      return { ...base, icon: 'citadel', text: 'Erige una Ciudadela' };
+      const enclave = Object.entries(next.buildings).find(
+        ([id, b]) => b.ownerId === player.id && b.enclave && prev.buildings[id]?.enclave !== b.enclave,
+      )?.[1].enclave;
+      return {
+        ...base,
+        icon: enclave ?? 'citadel',
+        text: `Erige ${enclave ? ENCLAVES[enclave].withArticle : 'una Ciudadela'}`,
+      };
     }
     if (player.stats.settlementsBuilt > before.stats.settlementsBuilt) {
       return { ...base, icon: 'port', text: 'Funda un Puerto' };
     }
     if (player.stats.roadsBuilt > before.stats.roadsBuilt) {
       return { ...base, icon: 'road', text: 'Traza una Ruta' };
+    }
+    if ((player.stats.shipsBuilt ?? 0) > (before.stats.shipsBuilt ?? 0)) {
+      return { ...base, icon: 'ship', text: 'Bota un Navío' };
+    }
+    if (next.board.pirateHexId !== prev.board.pirateHexId && prev.players[prev.activePlayerIndex].id === player.id) {
+      return { ...base, icon: 'ship', text: 'Mueve el Buque Corsario' };
     }
     if (player.tideTokens < before.tideTokens) {
       return { ...base, icon: 'trade', text: 'Canjea Fichas de Marea' };

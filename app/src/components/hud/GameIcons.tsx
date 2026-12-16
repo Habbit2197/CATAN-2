@@ -5,6 +5,7 @@
 export type GameIconName =
   | 'dice'
   | 'road'
+  | 'ship'
   | 'port'
   | 'citadel'
   | 'corsair'
@@ -30,11 +31,19 @@ export type GameIconName =
   | 'lock'
   | 'pips'
   | 'speech'
-  | 'share';
+  | 'share'
+  | 'market'
+  | 'fortress'
+  | 'shipyard'
+  | 'waves'
+  | 'wind'
+  | 'volcano'
+  | 'token';
 
 const PATHS: Readonly<Record<GameIconName, string>> = {
   dice: 'M5 4h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z M7.5 8.5h.01 M12.5 13.5h.01 M10 11h.01 M17 8.5l3 1.2a1.6 1.6 0 0 1 .9 2l-2.6 6.6',
   road: 'M4 20 9 4 M15 4l5 16 M12 6v2 M12 11v2 M12 16v2',
+  ship: 'M3 15h18l-3 5H6Z M11 15V3l7 9h-7 M8.500 6 5 12h3.500',
   port: 'M3 11.5 12 4l9 7.5 M5.5 10v9.5h13V10 M10 19.5v-5h4v5',
   citadel: 'M4 20V9l2-1 2 1v3h3V7l2-1 2 1v5h3V9l2-1 2 1v11Z M10.5 20v-4a1.5 1.5 0 0 1 3 0v4',
   corsair: 'M3 16c2 3 16 3 18 0l-3-1H6Z M12 15V3 M12 4c4 1 6 4 6 8h-6 M12 6c-3 1-5 3-5 6h5',
@@ -60,6 +69,13 @@ const PATHS: Readonly<Record<GameIconName, string>> = {
   pips: 'M12 3l7.800 4.500v9L12 21l-7.800-4.500v-9Z M9 10h.01 M15 10h.01 M12 12.500h.01 M9 15h.01 M15 15h.01',
   speech: 'M4 5h16v11H11l-4.500 4v-4H4Z M8 9h8 M8 12h5',
   share: 'M12 15V3.500 M8 7l4-4 4 4 M6 11H4.500v9.500h15V11H18',
+  market: 'M4 10 5.500 4h13L20 10 M4 10a2.700 2.700 0 0 0 5.300 0 2.700 2.700 0 0 0 5.400 0 2.700 2.700 0 0 0 5.300 0 M5.500 13v7h13v-7 M10 20v-4.500h4V20',
+  fortress: 'M3 20V6h2v2h2V6h2v5h6V6h2v2h2V6h2v14Z M12 13.500l-2 1v2q0 1.500 2 2.500 2-1 2-2.500v-2Z',
+  shipyard: 'M3 14h15l-2.500 5.500h-9Z M20 20V3L9 6 M20 8l-5-3.500 M9.500 6v5',
+  waves: 'M3 8c1.500-1.500 3-1.500 4.500 0s3 1.500 4.500 0 3-1.500 4.500 0 3 1.500 4.500 0 M3 13c1.500-1.500 3-1.500 4.500 0s3 1.500 4.500 0 3-1.500 4.500 0 3 1.500 4.500 0 M3 18c1.500-1.500 3-1.500 4.500 0s3 1.500 4.500 0 3-1.500 4.500 0 3 1.500 4.500 0',
+  wind: 'M3 9h11a2.700 2.700 0 1 0-2.500-3.700 M3 13h15.500a2.500 2.500 0 1 1-2.300 3.500 M3 17h8a2.100 2.100 0 1 1-2 2.800',
+  volcano: 'M3 20 9 10h6l6 10Z M9 10l2 3 1.500-1.500L15 14V10 M12 7V3 M8.500 7 7 4.500 M15.500 7 17 4.500',
+  token: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z M7 13.500c1.300-1.500 2.500-1.500 3.700 0s2.500 1.500 3.700 0 1.800-1.300 2.600-.600 M8 9.500c1.200-1.300 2.200-1.300 3.300 0s2.500 1.300 4.200 0',
   muted: 'M11 5 6 9H2v6h4l5 4Z M22 9l-6 6 M16 9l6 6',
 };
 
@@ -94,14 +110,20 @@ export function GameIcon({
 export function getLogIcon(message: string): GameIconName {
   const m = message.toLowerCase();
   if (m.startsWith('tiró')) return 'dice';
+  if (m.startsWith('cambia la marea')) return 'waves';
+  if (m.includes('lonja')) return 'market';
+  if (m.includes('fortaleza')) return 'fortress';
+  if (m.includes('astillero')) return 'shipyard';
   if (m.includes('niebla')) return 'compass';
   if (m.includes('descart')) return 'discard';
   if (m.includes('robó') || m.includes('corsario') || m.includes('vigía')) return 'corsair';
+  if (m.includes('navío')) return 'ship';
+  if (m.includes('islote')) return 'hand';
   if (m.includes('reclama') || m.includes('título') || m.includes('gana la partida')) return 'trophy';
   if (m.includes('ciudadela')) return 'citadel';
   if (m.includes('puerto')) return 'port';
   if (m.includes('ruta')) return 'road';
-  if (m.includes('intercamb') || m.includes('canje') || m.includes('oferta') || m.includes('contraofert')) return 'trade';
+  if (m.startsWith('cedió') || m.includes('intercamb') || m.includes('canje') || m.includes('oferta') || m.includes('contraofert')) return 'trade';
   if (m.includes('maniobra') || m.includes('jugó')) return 'card';
   if (m.includes('terminó su turno')) return 'hourglass';
   return 'scroll';

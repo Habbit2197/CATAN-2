@@ -3,9 +3,11 @@ import type { ReactionEvent, ReactionId } from '../../app/src/core/reactions.ts'
 import type { GameOptions, SeatCount } from '../../app/src/core/gameOptions.ts';
 import type {
   BotLevel,
+  EnclaveType,
   GameState,
   ResourceHand,
   ResourceType,
+  TeamId,
 } from '../../app/src/core/types.ts';
 
 export type ClientGameAction =
@@ -28,8 +30,24 @@ export type ClientGameAction =
       readonly edgeId: string;
       readonly waivedResource?: 'wood' | 'brick';
     }
+  /** «Rutas y Corsarios» only, as the other two below. */
+  | { readonly type: 'build_ship'; readonly edgeId: string }
+  /** Instead of 'move_robber', after a 7 or a Vigía. */
+  | {
+      readonly type: 'move_pirate';
+      readonly hexId: string;
+      readonly victimId?: string;
+      readonly chosenResource?: ResourceType;
+    }
+  /** Anyone owed by an Islote de Obsidiana answers, also out of turn. */
+  | { readonly type: 'choose_islet_resource'; readonly resource: ResourceType }
   | { readonly type: 'build_settlement'; readonly vertexId: string }
-  | { readonly type: 'build_city'; readonly vertexId: string }
+  | {
+      readonly type: 'build_city';
+      readonly vertexId: string;
+      /** Required in «Islas de Obsidiana», absent in «Travesía Clásica». */
+      readonly enclave?: EnclaveType;
+    }
   | { readonly type: 'buy_maneuver' }
   | {
       readonly type: 'play_maneuver';
@@ -67,6 +85,12 @@ export type ClientGameAction =
   /** Also passes in the special build of 5-6 player matches. */
   | { readonly type: 'end_turn' };
 
+/** Payload of 'selectTeam'. Without `playerId`, the sender's own seat; the host may name any. */
+export interface SelectTeamPayload {
+  readonly teamId: TeamId;
+  readonly playerId?: string;
+}
+
 /** Payload of 'sendReaction'; the room receives a `ReactionEvent` as 'reaction'. */
 export interface SendReactionPayload {
   readonly reactionId: ReactionId;
@@ -85,6 +109,8 @@ export interface RoomPlayerInfo {
   readonly ready: boolean;
   readonly isBot: boolean;
   readonly botLevel?: BotLevel;
+  /** Only while the room is set to «Alianzas». */
+  readonly teamId?: TeamId;
 }
 
 export interface RoomSnapshot {

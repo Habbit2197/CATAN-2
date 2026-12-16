@@ -12,6 +12,8 @@ import type {
   PlacedBuilding,
 } from './components/HexBoard.tsx';
 import { DiscardModal } from './components/hud/DiscardModal.tsx';
+import { EnclavePicker } from './components/hud/EnclavePicker.tsx';
+import { IsletChoiceModal } from './components/hud/IsletChoiceModal.tsx';
 import { describeBotActivity } from './components/hud/botActivity.ts';
 import type { BotActivity } from './components/hud/botActivity.ts';
 import {
@@ -23,8 +25,11 @@ import {
 } from './components/hud/GameFeedback.tsx';
 import type { GameToast, PhaseInfo } from './components/hud/GameFeedback.tsx';
 import { GameIcon } from './components/hud/GameIcons.tsx';
+import type { GameIconName } from './components/hud/GameIcons.tsx';
 import { SoundToggle } from './components/hud/SoundToggle.tsx';
 import { ScoreBoard } from './components/hud/ScoreBoard.tsx';
+import { TideIndicator, TideSheet } from './components/hud/TideIndicator.tsx';
+import { TIDE_ICONS } from './components/hud/tideIcons.ts';
 import { TurnClock } from './components/hud/TurnClock.tsx';
 import { CardReveal } from './components/hud/CardReveal.tsx';
 import { findPlayedCard } from './components/hud/playedCard.ts';
@@ -41,8 +46,10 @@ import { IncomingTradeCard, TradeModal } from './components/TradeModal.tsx';
 import type { CounterPrefill } from './components/TradeModal.tsx';
 import {
   getNextPendingBotDiscarder,
+  getNextPendingBotIsletChooser,
   getNextPendingBotTradeResponder,
   respondBotDiscard,
+  respondBotIsletChoice,
   respondBotToTradeOffer,
   stepBot,
 } from './core/botPlayer.ts';
@@ -52,8 +59,10 @@ import {
   buildCity,
   buildRoad,
   buildSettlement,
+  buildShip,
   buyManeuverCard,
   canAfford,
+  chooseIsletResource,
   CITY_COST,
   confirmPlayerTrade,
   counterPlayerTrade,
@@ -64,20 +73,27 @@ import {
   getCartographerWaivedOptions,
   getEffectiveCityCost,
   getLegalCityVertices,
+  getLegalPirateHexIds,
   getLegalRoadEdges,
   getLegalRobberHexIds,
   getLegalSettlementVertices,
   getLegalSetupRoadEdges,
   getLegalSetupSettlementVertices,
+  getLegalShipEdges,
   getLongestRoadLengths,
   getPendingDiscards,
+  getPendingIsletChoices,
   getPlayableManeuverCards,
   getPlayerPieceCounts,
   getPlayerTradeRatios,
+  getPublicSidePoints,
+  getShips,
   getTotalResourceCards,
   getTradeableBankResources,
   isBuildPhase,
+  isMatchWinner,
   MANEUVER_COST,
+  movePirate,
   moveRobber,
   placeSetupRoad,
   placeSetupSettlement,
@@ -85,9 +101,12 @@ import {
   proposePlayerTrade,
   redeemTideTokens,
   rejectPlayerTrade,
+  getRoadCost,
+  getShipCost,
   ROAD_COST,
   rollDice,
   SETTLEMENT_COST,
+  SHIP_COST,
   stealFromVictim,
   TIDE_TRADE_COST,
   TRADE_ACTION_TYPES,
@@ -97,8 +116,15 @@ import type { ResourceCost } from './core/gameEngine.ts';
 import { getBoardSize, normalizeGameOptions } from './core/gameOptions.ts';
 import type { GameOptions } from './core/gameOptions.ts';
 import { TERRAIN_LABELS } from './core/gameEngine.ts';
-import { generateBoard, getBoardSizeOf, getHexYield } from './core/hexMath.ts';
+import { generateBoard, getBoardSizeOf } from './core/hexMath.ts';
+import {
+  getProductionYield,
+  getTideStatus,
+  hasObsidianRules,
+  TIDES,
+} from './core/obsidianRules.ts';
 import type {
+  EnclaveType,
   GameState,
   ManeuverCard,
   ManeuverCardType,
@@ -109,6 +135,7 @@ import type {
 } from './core/types.ts';
 import { useMultiplayerGame } from './hooks/useMultiplayerGame.ts';
 import type { MultiplayerGameAction } from './hooks/useMultiplayerGame.ts';
+import { isAllianceMatch } from './core/teams.ts';
 import { evaluateAchievements, getCaptainUnlockedBy, unlockAchievements } from './utils/achievements.ts';
 import { clearInviteFromUrl, readInviteCode } from './utils/invite.ts';
 import { recordFinishedMatch } from './utils/playerStats.ts';
@@ -151,6 +178,12 @@ const BUILD_ACTIONS: readonly BuildActionDef[] = [
     label: 'Trazar Ruta Marítima',
     shortLabel: 'Ruta',
     cost: ROAD_COST,
+  },
+  {
+    id: 'ship',
+    label: 'Botar Navío',
+    shortLabel: 'Navío',
+    cost: SHIP_COST,
   },
   {
     id: 'settlement',
@@ -249,13 +282,18 @@ function playActionSound(action: MultiplayerGameAction): void {
       break;
     case 'place_setup_road':
     case 'build_road':
+    case 'build_ship':
       playBuildRoad();
       break;
     case 'build_city':
       playBuildCitadel();
       break;
     case 'move_robber':
+    case 'move_pirate':
       playCorsairAlert();
+      break;
+    case 'choose_islet_resource':
+      playCoinGain(1);
       break;
     case 'discard_resources':
       playResourceLoss();
@@ -279,8 +317,16 @@ function playActionSound(action: MultiplayerGameAction): void {
 
 const PIECE_LABELS: Readonly<Record<Exclude<BuildMode, null>, string>> = {
   road: 'Ruta Marítima',
+  ship: 'Navío',
   settlement: 'Puerto',
   city: 'Ciudadela',
+};
+
+const PIECE_ICONS: Readonly<Record<Exclude<BuildMode, null>, GameIconName>> = {
+  road: 'road',
+  ship: 'ship',
+  settlement: 'port',
+  city: 'citadel',
 };
 
 function CardAndManeuverModal({
@@ -561,7 +607,9 @@ function RobberStealModal({
         <p className="modal-desc">
           {isLookout
             ? 'Tu habilidad de El Vigía te permite elegir qué recurso específico robar de la mano rival:'
-            : 'Elige a qué navegante con puerto o ciudadela en ese hexágono robar 1 carta aleatoria:'}
+            : state.board.isArchipelago
+              ? 'Elige a qué navegante de esa isla o de esas aguas robar 1 carta aleatoria:'
+              : 'Elige a qué navegante con puerto o ciudadela en ese hexágono robar 1 carta aleatoria:'}
         </p>
 
         {isLookout ? (
@@ -662,6 +710,8 @@ export function App() {
   const [highlightPulseKey, setHighlightPulseKey] = useState(0);
 
   const [buildMode, setBuildMode] = useState<BuildMode>(null);
+  /** «Rutas y Corsarios»: which corsair answers a 7 or a Vigía. */
+  const [isPirateChosen, setIsPirateChosen] = useState(false);
   const [cartographerWaive, setCartographerWaive] = useState<'wood' | 'brick'>('brick');
   const [elevatedCard, setElevatedCard] = useState<ResourceType | null>(null);
   const [isTradeOpen, setIsTradeOpen] = useState(false);
@@ -670,6 +720,7 @@ export function App() {
   const closeLog = useCallback(() => setIsLogOpen(false), []);
   const [isCardsOpen, setIsCardsOpen] = useState(false);
   const [isCaptainInfoOpen, setIsCaptainInfoOpen] = useState(false);
+  const [isTideOpen, setIsTideOpen] = useState(false);
   const [isMuted, setIsMuted] = useState<boolean>(() => isSoundMuted());
   const [pendingPlacement, setPendingPlacement] = useState<GhostPiece | null>(null);
   const [toasts, setToasts] = useState<readonly GameToast[]>([]);
@@ -687,6 +738,7 @@ export function App() {
   const lastSeenStealRef = useRef<number | null>(null);
   const lastSeenAbilityRef = useRef<number | null>(null);
   const lastSeenDiscoveryRef = useRef<number | null>(null);
+  const lastSeenGiftRef = useRef<number | null>(null);
   const titleOwnersRef = useRef<{ route: string | null; army: string | null }>({
     route: null,
     army: null,
@@ -741,6 +793,7 @@ export function App() {
     lastSeenStealRef.current = gameState.lastSteal?.id ?? null;
     lastSeenAbilityRef.current = gameState.lastCaptainAbility?.id ?? null;
     lastSeenDiscoveryRef.current = gameState.lastDiscovery?.id ?? null;
+    lastSeenGiftRef.current = gameState.lastGift?.id ?? null;
     titleOwnersRef.current = {
       route: gameState.longestRoadOwnerId,
       army: gameState.largestArmyOwnerId,
@@ -775,9 +828,11 @@ export function App() {
       let gained = 0;
       for (const hexId of ids) {
         const hex = gameState.board.hexesById[hexId];
+        // The islets pay once their owner has chosen
+        if (hex?.isObsidianIslet) continue;
         for (const vId of hex?.vertexIds ?? []) {
           const b = gameState.buildings[vId];
-          if (hex && b?.ownerId === viewerId) gained += getHexYield(hex, b.type);
+          if (hex && b?.ownerId === viewerId) gained += getProductionYield(gameState, hex, b);
         }
       }
       if (gained > 0) {
@@ -829,7 +884,7 @@ export function App() {
     matchRecordedRef.current = true;
     recordFinishedMatch({
       captainId: me.captainId,
-      won: gameState.winnerId === me.id,
+      won: isMatchWinner(gameState, me.id),
       matchId: isOnline ? `${onlineRoomCode}:${gameState.nextLogId}` : null,
     });
   }, [gameState, isOnline, onlinePlayerId, onlineRoomCode, tutorial]);
@@ -922,6 +977,47 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastDiscoveryId]);
 
+  // The tide turns for everyone at once
+  const currentTide = gameState ? (getTideStatus(gameState)?.current ?? null) : null;
+  const lastSeenTideRef = useRef(currentTide);
+  useEffect(() => {
+    const before = lastSeenTideRef.current;
+    lastSeenTideRef.current = currentTide;
+    if (currentTide === null || before === null || before === currentTide) return;
+    // A new match starts over from the first tide
+    if (gameState?.turnSequence === 1) return;
+    pushToast({
+      icon: TIDE_ICONS[currentTide],
+      tone: 'info',
+      accent: '#7ac4be',
+      title: `Cambia la marea: ${TIDES[currentTide].name}`,
+      message: TIDES[currentTide].effect,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentTide]);
+
+  // Cards given to an ally arrive without an offer to answer
+  const lastGiftId = gameState?.lastGift?.id ?? null;
+  useEffect(() => {
+    if (lastGiftId === lastSeenGiftRef.current) return;
+    lastSeenGiftRef.current = lastGiftId;
+    const gift = gameState?.lastGift;
+    const giver = gameState?.players.find((p) => p.id === gift?.fromPlayerId);
+    const receiver = gameState?.players.find((p) => p.id === gift?.toPlayerId);
+    if (!gift || !giver || !receiver) return;
+    if (receiver.id === viewerId) playCoinGain(getTotalResourceCards(gift.cards));
+    pushToast({
+      icon: 'trade',
+      tone: 'info',
+      accent: giver.color,
+      title: `${giver.name} cede cartas a ${receiver.name}`,
+      message: RESOURCE_ORDER.filter((res) => gift.cards[res] > 0)
+        .map((res) => `${gift.cards[res]} ${RESOURCE_META[res].label}`)
+        .join(' · '),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastGiftId]);
+
   // Titles (Gran Ruta Comercial / Mayor Ejército) changing hands
   const routeOwnerId = gameState?.longestRoadOwnerId ?? null;
   const armyOwnerId = gameState?.largestArmyOwnerId ?? null;
@@ -952,6 +1048,7 @@ export function App() {
       playTurnStart();
     }
     setPendingPlacement(null);
+    setIsPirateChosen(false);
     // A turn cut short by the clock must not leave a tool armed for the special build
     setBuildMode(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -965,16 +1062,19 @@ export function App() {
     mp.clearError();
   }, [mp, pushToast]);
 
-  // Bots owing a discard after a 7 shed their cards automatically
+  // Bots owing a discard after a 7, or owed by an islet, answer automatically
   useEffect(() => {
     if (isOnline || !localGameState) return;
-    const bot = getNextPendingBotDiscarder(localGameState);
-    if (!bot) return;
+    if (!getNextPendingBotDiscarder(localGameState) && !getNextPendingBotIsletChooser(localGameState)) {
+      return;
+    }
     const timer = window.setTimeout(() => {
       setLocalGameState((prev) => {
         if (!prev) return prev;
-        const next = getNextPendingBotDiscarder(prev);
-        return next ? respondBotDiscard(prev, next.id) : prev;
+        const discarder = getNextPendingBotDiscarder(prev);
+        if (discarder) return respondBotDiscard(prev, discarder.id);
+        const chooser = getNextPendingBotIsletChooser(prev);
+        return chooser ? respondBotIsletChoice(prev, chooser.id) : prev;
       });
     }, 420);
     return () => window.clearTimeout(timer);
@@ -1079,6 +1179,7 @@ export function App() {
     setIsLogOpen(false);
     setIsCardsOpen(false);
     setIsCaptainInfoOpen(false);
+    setIsTideOpen(false);
     setBotActivity(null);
     setPlayedCard(null);
     setTutorial(progress);
@@ -1088,9 +1189,16 @@ export function App() {
   const startLocalGame = (configs: readonly PlayerConfig[], options: GameOptions) =>
     enterLocalGame(
       createGameState(
-        generateBoard(Math.random, options.mapMode, getBoardSize(configs.length, options)),
+        generateBoard(
+          Math.random,
+          options.mapMode,
+          getBoardSize(configs.length, options),
+          options.corsairRoutes,
+        ),
         configs,
         options.victoryTarget,
+        undefined,
+        options.ruleset,
       ),
       null,
     );
@@ -1119,6 +1227,7 @@ export function App() {
       isBot: p.isBot,
       botLevel: p.botLevel,
       captainId: p.captainId,
+      teamId: p.teamId,
     }));
     startLocalGame(
       configs,
@@ -1126,6 +1235,9 @@ export function App() {
         victoryTarget: localGameState.victoryTarget,
         mapMode: localGameState.board.mapMode,
         grandFleet: getBoardSizeOf(localGameState.board) === 'large',
+        corsairRoutes: localGameState.board.isArchipelago,
+        alliances: isAllianceMatch(localGameState),
+        ruleset: localGameState.ruleset,
       }),
     );
   };
@@ -1157,12 +1269,24 @@ export function App() {
           undefined,
           action.chosenResource,
         );
+      case 'move_pirate':
+        return movePirate(
+          prev,
+          action.hexId,
+          action.victimId,
+          undefined,
+          action.chosenResource,
+        );
+      case 'choose_islet_resource':
+        return chooseIsletResource(prev, actingId, action.resource);
       case 'build_road':
         return buildRoad(prev, action.edgeId, action.waivedResource);
+      case 'build_ship':
+        return buildShip(prev, action.edgeId);
       case 'build_settlement':
         return buildSettlement(prev, action.vertexId);
       case 'build_city':
-        return buildCity(prev, action.vertexId);
+        return buildCity(prev, action.vertexId, action.enclave);
       case 'buy_maneuver':
         return buyManeuverCard(prev);
       case 'play_maneuver':
@@ -1288,6 +1412,7 @@ export function App() {
 
   const {
     boardRoads,
+    boardShips,
     boardSettlements,
     effectiveBuildMode,
     legalVertexIds,
@@ -1297,6 +1422,7 @@ export function App() {
     if (!gameState) {
       return {
         boardRoads: {},
+        boardShips: {},
         boardSettlements: {},
         effectiveBuildMode: null as BuildMode,
         legalVertexIds: [] as string[],
@@ -1315,11 +1441,17 @@ export function App() {
       roadColors[edgeId] = colorByPlayerId[ownerId] ?? '#f8fafc';
     }
 
+    const shipColors: Record<string, string> = {};
+    for (const [edgeId, ownerId] of Object.entries(getShips(gameState))) {
+      shipColors[edgeId] = colorByPlayerId[ownerId] ?? '#f8fafc';
+    }
+
     const buildingVisuals: Record<string, PlacedBuilding> = {};
     for (const [vertexId, b] of Object.entries(gameState.buildings)) {
       buildingVisuals[vertexId] = {
         color: colorByPlayerId[b.ownerId] ?? '#f8fafc',
         isCity: b.type === 'city',
+        enclave: b.enclave,
         ownerId: b.ownerId,
       };
     }
@@ -1327,6 +1459,7 @@ export function App() {
     if (!isMyTurn) {
       return {
         boardRoads: roadColors,
+        boardShips: shipColors,
         boardSettlements: buildingVisuals,
         effectiveBuildMode: null as BuildMode,
         legalVertexIds: [] as string[],
@@ -1353,16 +1486,25 @@ export function App() {
       }
     } else if (gameState.phase === 'MOVE_ROBBER') {
       if (gameState.pendingStealVictimIds.length === 0) {
-        legalHexes = getLegalRobberHexIds(gameState);
+        legalHexes =
+          isPirateChosen && gameState.board.isArchipelago
+            ? getLegalPirateHexIds(gameState)
+            : getLegalRobberHexIds(gameState);
       }
     } else if (isBuildPhase(gameState.phase)) {
       if (gameState.freeRoadsRemaining > 0) {
-        mode = 'road';
-        legalEdges = getLegalRoadEdges(gameState);
+        const roadEdges = getLegalRoadEdges(gameState);
+        const shipEdges = getLegalShipEdges(gameState);
+        // Free routes can be ships too
+        const isShip = shipEdges.length > 0 && (buildMode === 'ship' || roadEdges.length === 0);
+        mode = isShip ? 'ship' : 'road';
+        legalEdges = isShip ? shipEdges : roadEdges;
       } else {
         mode = buildMode;
         if (buildMode === 'road') {
           legalEdges = getLegalRoadEdges(gameState);
+        } else if (buildMode === 'ship') {
+          legalEdges = getLegalShipEdges(gameState);
         } else if (buildMode === 'settlement') {
           legalVertices = getLegalSettlementVertices(gameState);
         } else if (buildMode === 'city') {
@@ -1373,13 +1515,14 @@ export function App() {
 
     return {
       boardRoads: roadColors,
+      boardShips: shipColors,
       boardSettlements: buildingVisuals,
       effectiveBuildMode: mode,
       legalVertexIds: legalVertices,
       legalEdgeIds: legalEdges,
       legalHexIds: legalHexes,
     };
-  }, [buildMode, gameState, isMyTurn]);
+  }, [buildMode, gameState, isMyTurn, isPirateChosen]);
 
   if (!gameState || !activePlayer) {
     return (
@@ -1399,9 +1542,20 @@ export function App() {
   }
 
   const hudPlayer = viewer ?? activePlayer;
+  const sidePoints = getPublicSidePoints(gameState, hudPlayer);
   const hudCaptain = getCaptainDef(hudPlayer.captainId);
   const effectiveCityCost = getEffectiveCityCost(hudPlayer);
-  const cartographerOptions = getCartographerWaivedOptions(hudPlayer);
+  const roadCost = getRoadCost(gameState, hudPlayer.id);
+  const cartographerOptions = getCartographerWaivedOptions(hudPlayer, roadCost);
+  const costByAction: Readonly<Partial<Record<Exclude<BuildMode, null>, ResourceCost>>> = {
+    road: roadCost,
+    ship: getShipCost(gameState, hudPlayer.id),
+    city: effectiveCityCost,
+  };
+  const tide = getTideStatus(gameState);
+  /** In «Islas de Obsidiana» a port is upgraded by choosing its enclave. */
+  const needsEnclave = (placement: GhostPiece) =>
+    placement.piece === 'city' && hasObsidianRules(gameState);
 
   const diceRollView: DiceRollResult | null = gameState.lastRoll
     ? {
@@ -1413,6 +1567,7 @@ export function App() {
     : null;
 
   const legalRoadEdgesCount = isMyTurn ? getLegalRoadEdges(gameState).length : 0;
+  const legalShipEdgesCount = isMyTurn ? getLegalShipEdges(gameState).length : 0;
   const legalSettlementVerticesCount = isMyTurn
     ? getLegalSettlementVertices(gameState).length
     : 0;
@@ -1422,10 +1577,11 @@ export function App() {
     gameState.phase === 'MAIN_ACTION' &&
     gameState.activeTradeOffer === null;
 
+  const isArchipelago = gameState.board.isArchipelago === true;
   const isSetupPhase =
     gameState.phase === 'SETUP_ROUND_1' || gameState.phase === 'SETUP_ROUND_2';
 
-  const commitPlacement = (placement: GhostPiece) => {
+  const commitPlacement = (placement: GhostPiece, enclave?: EnclaveType) => {
     if (placement.piece === 'road') {
       if (isSetupPhase) {
         dispatchGameAction({ type: 'place_setup_road', edgeId: placement.id });
@@ -1438,6 +1594,8 @@ export function App() {
             : undefined;
         dispatchGameAction({ type: 'build_road', edgeId: placement.id, waivedResource: waived });
       }
+    } else if (placement.piece === 'ship') {
+      dispatchGameAction({ type: 'build_ship', edgeId: placement.id });
     } else if (placement.piece === 'settlement') {
       dispatchGameAction(
         isSetupPhase
@@ -1445,7 +1603,7 @@ export function App() {
           : { type: 'build_settlement', vertexId: placement.id },
       );
     } else {
-      dispatchGameAction({ type: 'build_city', vertexId: placement.id });
+      dispatchGameAction({ type: 'build_city', vertexId: placement.id, enclave });
     }
     if (!isSetupPhase) {
       setBuildMode(null);
@@ -1458,6 +1616,11 @@ export function App() {
    * mode is armed; a direct click without a mode also asks for confirmation.
    */
   const requestPlacement = (placement: GhostPiece, forceConfirm = false) => {
+    if (needsEnclave(placement)) {
+      playUiTap();
+      setPendingPlacement(placement);
+      return;
+    }
     if (isCoarsePointer() || forceConfirm) {
       if (
         pendingPlacement &&
@@ -1517,7 +1680,10 @@ export function App() {
       selection.kind === 'hex' &&
       legalHexIds?.includes(selection.id)
     ) {
-      dispatchGameAction({ type: 'move_robber', hexId: selection.id });
+      dispatchGameAction({
+        type: gameState.board.hexesById[selection.id].isSea && isArchipelago ? 'move_pirate' : 'move_robber',
+        hexId: selection.id,
+      });
       return;
     }
 
@@ -1525,12 +1691,13 @@ export function App() {
       return;
     }
 
-    const modeNow = gameState.freeRoadsRemaining > 0 ? 'road' : buildMode;
+    const modeNow = effectiveBuildMode;
     if (modeNow) {
-      if (modeNow === 'road' && selection.kind === 'edge' && legalEdgeIds.includes(selection.id)) {
-        requestPlacement(ghostFor('road'));
+      const isRoute = modeNow === 'road' || modeNow === 'ship';
+      if (isRoute && selection.kind === 'edge' && legalEdgeIds.includes(selection.id)) {
+        requestPlacement(ghostFor(modeNow));
       } else if (
-        modeNow !== 'road' &&
+        !isRoute &&
         selection.kind === 'vertex' &&
         legalVertexIds.includes(selection.id)
       ) {
@@ -1553,6 +1720,9 @@ export function App() {
     } else if (selection.kind === 'edge' && getLegalRoadEdges(gameState).includes(selection.id)) {
       setBuildMode('road');
       requestPlacement(ghostFor('road'), true);
+    } else if (selection.kind === 'edge' && getLegalShipEdges(gameState).includes(selection.id)) {
+      setBuildMode('ship');
+      requestPlacement(ghostFor('ship'), true);
     }
   };
 
@@ -1574,6 +1744,13 @@ export function App() {
     .filter((p) => pendingDiscards[p.id] !== undefined)
     .map((p) => p.name.replace(' (IA)', ''));
   const viewerOwes = pendingDiscards[hudPlayer.id];
+  const isletChoices = getPendingIsletChoices(gameState);
+  const isChoosingCorsair =
+    isMyTurn &&
+    isArchipelago &&
+    gameState.phase === 'MOVE_ROBBER' &&
+    discardNames.length === 0 &&
+    gameState.pendingStealVictimIds.length === 0;
   const coarse = isCoarsePointer();
 
   const payingHexCount = highlightedHexIds.filter((id) =>
@@ -1598,6 +1775,20 @@ export function App() {
         ? { step: 'Evento de 7', title: `Descarta ${viewerOwes} cartas`, hint: 'La mitad de tu mano, redondeando hacia abajo', icon: 'discard', tone: 'alert' }
         : { step: 'Evento de 7', title: 'Esperando descartes', hint: discardNames.join(', '), icon: 'hourglass', tone: 'waiting' };
     }
+    if (gameState.phase === 'CHOOSE_RESOURCE') {
+      return isletChoices[hudPlayer.id] !== undefined
+        ? { step: 'Islote de Obsidiana', title: 'Elige tu recurso', icon: 'hand', tone: 'mine' }
+        : {
+            step: 'Islote de Obsidiana',
+            title: 'Esperando elección',
+            hint: gameState.players
+              .filter((p) => isletChoices[p.id] !== undefined)
+              .map((p) => p.name.replace(' (IA)', ''))
+              .join(', '),
+            icon: 'hourglass',
+            tone: 'waiting',
+          };
+    }
     if (!isMyTurn) {
       return {
         step: isSpecialBuild ? 'Construcción Especial' : phaseLabel,
@@ -1609,7 +1800,7 @@ export function App() {
     }
     if (isSetupPhase) {
       return gameState.setupStep === 'SETTLEMENT'
-        ? { step: `Despliegue inicial · ${phaseLabel}`, title: 'Funda un puerto', hint: 'Toca un vértice iluminado', icon: 'port', tone: 'mine' }
+        ? { step: `Despliegue inicial · ${phaseLabel}`, title: 'Funda un puerto', hint: isArchipelago ? 'En una isla principal: a las exteriores se llega en navío' : 'Toca un vértice iluminado', icon: 'port', tone: 'mine' }
         : { step: `Despliegue inicial · ${phaseLabel}`, title: 'Traza una ruta', hint: 'Junto al puerto que acabas de fundar', icon: 'road', tone: 'mine' };
     }
     if (gameState.phase === 'ROLL_DICE') {
@@ -1624,19 +1815,38 @@ export function App() {
       };
     }
     if (gameState.phase === 'MOVE_ROBBER') {
+      const hasFortress = Object.values(gameState.buildings).some((b) => b.enclave === 'fortress');
       return gameState.pendingStealVictimIds.length > 0
         ? { step: 'Corsario', title: 'Elige a quién robar', icon: 'corsair', tone: 'alert' }
-        : { step: 'Corsario', title: 'Mueve el ladrón', hint: 'Toca un hexágono marcado: bloquea su producción', icon: 'corsair', tone: 'alert' };
+        : isArchipelago
+          ? {
+              step: 'Corsario',
+              title: isPirateChosen ? 'Mueve el Buque Corsario' : 'Mueve el corsario terrestre',
+              hint: hasFortress
+                ? 'Las Fortalezas protegen las losetas que tocan'
+                : isPirateChosen
+                ? 'Toca aguas marcadas: nadie botará navíos en sus bordes'
+                : 'Toca una isla marcada: bloquea su producción',
+              icon: isPirateChosen ? 'ship' : 'corsair',
+              tone: 'alert',
+            }
+          : { step: 'Corsario', title: 'Mueve el ladrón', hint: hasFortress ? 'Las Fortalezas protegen las losetas que tocan' : 'Toca un hexágono marcado: bloquea su producción', icon: 'corsair', tone: 'alert' };
     }
     if (gameState.freeRoadsRemaining > 0) {
-      return { step: 'Construcción de Rutas', title: `Coloca ${gameState.freeRoadsRemaining} ruta(s) gratis`, icon: 'road', tone: 'mine' };
+      return {
+        step: 'Construcción de Rutas',
+        title: `Coloca ${gameState.freeRoadsRemaining} ruta(s) gratis`,
+        hint: isArchipelago ? 'Pueden ser rutas o navíos' : undefined,
+        icon: effectiveBuildMode === 'ship' ? 'ship' : 'road',
+        tone: 'mine',
+      };
     }
     if (buildMode) {
       return {
         step: 'Construcción',
         title: `Coloca tu ${PIECE_LABELS[buildMode].split(' ')[0].toLowerCase()}`,
         hint: coarse ? 'Toca un punto iluminado y confirma' : 'Haz clic en un punto iluminado',
-        icon: buildMode === 'road' ? 'road' : buildMode === 'city' ? 'citadel' : 'port',
+        icon: PIECE_ICONS[buildMode],
         tone: 'mine',
       };
     }
@@ -1676,10 +1886,17 @@ export function App() {
       : null
     : (gameState.players.find((p) => !p.isBot && pendingDiscards[p.id] !== undefined) ?? null);
 
+  const choosingPlayer = isOnline
+    ? isletChoices[hudPlayer.id] !== undefined
+      ? hudPlayer
+      : null
+    : (gameState.players.find((p) => !p.isBot && isletChoices[p.id] !== undefined) ?? null);
+
   const routeLengths = getLongestRoadLengths(gameState);
   const viewerPieces = getPlayerPieceCounts(gameState, hudPlayer.id);
   const remainingByAction: Readonly<Record<Exclude<BuildMode, null>, number>> = {
     road: viewerPieces.roadsLeft,
+    ship: viewerPieces.shipsLeft,
     settlement: viewerPieces.settlementsLeft,
     city: viewerPieces.citiesLeft,
   };
@@ -1706,10 +1923,15 @@ export function App() {
   };
 
   const isBuildDisabled = (id: Exclude<BuildMode, null>) => {
-    if (!isMyTurn || !isBuildPhase(gameState.phase) || gameState.freeRoadsRemaining > 0) {
+    if (!isMyTurn || !isBuildPhase(gameState.phase)) {
+      return true;
+    }
+    // Free routes only leave open whether they are roads or ships
+    if (gameState.freeRoadsRemaining > 0 && (!isArchipelago || (id !== 'road' && id !== 'ship'))) {
       return true;
     }
     if (id === 'road') return legalRoadEdgesCount === 0;
+    if (id === 'ship') return legalShipEdgesCount === 0;
     if (id === 'settlement') return legalSettlementVerticesCount === 0;
     return legalCityVerticesCount === 0;
   };
@@ -1765,12 +1987,24 @@ export function App() {
         <div className="top-badges-group">
           <div
             className="vp-pill"
-            aria-label={`${hudPlayer.victoryPoints} de ${gameState.victoryTarget} puntos de victoria`}
+            aria-label={`${sidePoints} de ${gameState.victoryTarget} puntos de victoria${
+              hudPlayer.teamId ? ' entre tu equipo' : ''
+            }`}
           >
-            <span className="vp-value">{hudPlayer.victoryPoints}</span>
+            <span className="vp-value">{sidePoints}</span>
             <span className="vp-sep">/</span>
             <span className="vp-target">{gameState.victoryTarget} PV</span>
           </div>
+
+          {tide && (
+            <TideIndicator
+              tide={tide}
+              onOpen={() => {
+                playUiTap();
+                setIsTideOpen(true);
+              }}
+            />
+          )}
 
           <div
             className={`tide-pill ${
@@ -1778,7 +2012,8 @@ export function App() {
             }`}
             title={`Fichas de Marea: ${hudPlayer.tideTokens} (canje 3:1)`}
           >
-            <span>Marea</span>
+            <GameIcon name="token" size={14} />
+            <span className="tide-pill-label">Fichas</span>
             <strong>{hudPlayer.tideTokens}</strong>
           </div>
         </div>
@@ -1898,7 +2133,14 @@ export function App() {
           legalEdgeIds={legalEdgeIds}
           legalHexIds={legalHexIds}
           roads={boardRoads}
+          ships={boardShips}
           settlements={boardSettlements}
+          getYield={(hexId, vertexId) => {
+            const building = gameState.buildings[vertexId];
+            return building
+              ? getProductionYield(gameState, gameState.board.hexesById[hexId], building)
+              : 0;
+          }}
           viewerPlayerId={hudPlayer.id}
           discovery={gameState.lastDiscovery}
           guide={pendingPlacement ? null : tutorialHint?.target}
@@ -1917,6 +2159,24 @@ export function App() {
 
           <div className="overlay-pills-col">
             <PhaseBar info={phaseInfo}>
+              {isChoosingCorsair && (
+                <span className="cartographer-choice" role="group" aria-label="Qué corsario mueves">
+                  {[false, true].map((isPirate) => (
+                    <button
+                      key={isPirate ? 'pirate' : 'robber'}
+                      type="button"
+                      className={`kind-pill ${isPirateChosen === isPirate ? 'is-active' : ''}`}
+                      aria-pressed={isPirateChosen === isPirate}
+                      onClick={() => {
+                        playUiTap();
+                        setIsPirateChosen(isPirate);
+                      }}
+                    >
+                      {isPirate ? 'Buque' : 'Terrestre'}
+                    </button>
+                  ))}
+                </span>
+              )}
               {isMyTurn &&
                 isBuildPhase(gameState.phase) &&
                 buildMode === 'road' &&
@@ -1966,11 +2226,11 @@ export function App() {
         )}
 
         {/* Ghost-piece confirmation (touch) */}
-        {pendingPlacement && isMyTurn && (
+        {pendingPlacement && isMyTurn && !needsEnclave(pendingPlacement) && (
           <div className="placement-confirm" role="group" aria-label="Confirmar construcción">
             <span className="placement-confirm-label">
               <GameIcon
-                name={pendingPlacement.piece === 'road' ? 'road' : pendingPlacement.piece === 'city' ? 'citadel' : 'port'}
+                name={PIECE_ICONS[pendingPlacement.piece]}
                 size={16}
               />
               ¿{PIECE_LABELS[pendingPlacement.piece]} aquí?
@@ -2077,12 +2337,17 @@ export function App() {
             })}
           </div>
 
-          <div className="quick-actions" role="group" aria-label="Acciones rápidas">
-            {BUILD_ACTIONS.map((action) => {
+          <div
+            className={`quick-actions ${isArchipelago ? 'has-ships' : ''}`}
+            role="group"
+            aria-label="Acciones rápidas"
+          >
+            {BUILD_ACTIONS.filter((action) => isArchipelago || action.id !== 'ship').map((action) => {
               const disabled = isBuildDisabled(action.id);
-              const isSelected = buildMode === action.id;
-              const displayedCost =
-                action.id === 'city' ? effectiveCityCost : action.cost;
+              const armedMode =
+                isArchipelago && gameState.freeRoadsRemaining > 0 ? effectiveBuildMode : buildMode;
+              const isSelected = armedMode === action.id;
+              const displayedCost = costByAction[action.id] ?? action.cost;
 
               return (
                 <button
@@ -2226,6 +2491,8 @@ export function App() {
                   ? discardNames.length > 0
                     ? 'Esperando descartes'
                     : 'Mueve el Corsario'
+                  : gameState.phase === 'CHOOSE_RESOURCE'
+                    ? 'Esperando elección'
                   : gameState.phase === 'GAME_OVER'
                     ? 'Partida finalizada'
                     : gameState.setupStep === 'SETTLEMENT'
@@ -2237,7 +2504,22 @@ export function App() {
         </div>
       </footer>
 
+      {pendingPlacement && isMyTurn && needsEnclave(pendingPlacement) && (
+        <EnclavePicker
+          state={gameState}
+          vertexId={pendingPlacement.id}
+          color={hudPlayer.color}
+          onChoose={(enclave) => commitPlacement(pendingPlacement, enclave)}
+          onCancel={() => {
+            setPendingPlacement(null);
+            setBuildMode(null);
+          }}
+        />
+      )}
+
       {/* Modals */}
+      {tide && isTideOpen && <TideSheet tide={tide} onClose={() => setIsTideOpen(false)} />}
+
       {isCaptainInfoOpen && (
         <div className="modal-backdrop" onClick={() => setIsCaptainInfoOpen(false)}>
           <div
@@ -2374,6 +2656,16 @@ export function App() {
               { type: 'discard_resources', discard },
               discardingPlayer.id,
             )
+          }
+        />
+      )}
+
+      {choosingPlayer && gameState.phase === 'CHOOSE_RESOURCE' && (
+        <IsletChoiceModal
+          player={choosingPlayer}
+          owed={isletChoices[choosingPlayer.id]}
+          onChoose={(resource) =>
+            dispatchGameAction({ type: 'choose_islet_resource', resource }, choosingPlayer.id)
           }
         />
       )}

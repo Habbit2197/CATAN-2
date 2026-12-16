@@ -14,6 +14,7 @@ export interface HexGeo {
   readonly token: number | null;
   readonly surface: 'land' | 'sea' | 'fog';
   readonly isRich: boolean;
+  readonly isIslet: boolean;
   readonly cx: number;
   readonly cy: number;
   readonly corners: readonly Point2D[];
@@ -48,6 +49,14 @@ export interface PortGeo {
   readonly ny: number;
 }
 
+/** Closed outline of one island. */
+export interface CoastGeo {
+  readonly path: string;
+  /** Surf grows from here. */
+  readonly cx: number;
+  readonly cy: number;
+}
+
 export interface BoardGeometry {
   readonly hexSize: number;
   readonly hexes: readonly HexGeo[];
@@ -56,8 +65,9 @@ export interface BoardGeometry {
   readonly vertexPos: Readonly<Record<string, Point2D>>;
   readonly edges: readonly EdgeGeo[];
   readonly ports: readonly PortGeo[];
-  /** Closed outline of the island (perimeter edges chained in order). */
-  readonly coastPath: string;
+  readonly coasts: readonly CoastGeo[];
+  /** The water tiles of «Rutas y Corsarios» are open sea, not lagoons inside an island. */
+  readonly isArchipelago: boolean;
   readonly viewBox: string;
   readonly oceanRadius: number;
   readonly islandRadius: number;
@@ -70,7 +80,7 @@ export function pointsToString(points: readonly Point2D[]): string {
 /** Changes only when the island layout changes (not on every socket update). */
 export function getBoardSignature(board: GameBoard): string {
   return `${board.radius}|${board.hexes
-    .map((h) => `${h.id}:${h.isHidden ? 'fog' : `${h.isSea ? 'sea' : h.terrain}:${h.numberToken ?? '-'}`}`)
+    .map((h) => `${h.id}:${h.isHidden ? 'fog' : `${h.isSea ? 'sea' : h.isObsidianIslet ? 'islet' : h.terrain}:${h.numberToken ?? '-'}`}`)
     .join(',')}|${board.ports.map((p) => p.id).join(',')}`;
 }
 
@@ -83,33 +93,40 @@ function hashString(value: string): number {
   return hash >>> 0;
 }
 
-function buildCoastPath(board: GameBoard, vertexPos: Record<string, Point2D>): string {
+/** Perimeter edges chained in order, one outline per island. */
+function buildCoasts(board: GameBoard, vertexPos: Record<string, Point2D>): CoastGeo[] {
+  const isCoast = (hexIds: readonly string[]) =>
+    board.isArchipelago
+      ? hexIds.filter((id) => !board.hexesById[id].isSea).length === 1
+      : hexIds.length === 1;
   const adjacency = new Map<string, string[]>();
   for (const edge of board.edges) {
-    if (edge.adjacentHexIds.length !== 1) continue;
+    if (!isCoast(edge.adjacentHexIds)) continue;
     const [v1, v2] = edge.vertexIds;
     adjacency.set(v1, [...(adjacency.get(v1) ?? []), v2]);
     adjacency.set(v2, [...(adjacency.get(v2) ?? []), v1]);
   }
-  const start = adjacency.keys().next().value;
-  if (start === undefined) return '';
 
-  const ordered: string[] = [start];
-  let prev = '';
-  let current = start;
-  for (let guard = 0; guard < adjacency.size; guard++) {
-    const next = (adjacency.get(current) ?? []).find((v) => v !== prev);
-    if (!next || next === start) break;
-    ordered.push(next);
-    prev = current;
-    current = next;
+  const coasts: CoastGeo[] = [];
+  const pending = new Set(adjacency.keys());
+  for (const start of pending) {
+    const outline: Point2D[] = [];
+    let current: string | undefined = start;
+    while (current !== undefined) {
+      pending.delete(current);
+      outline.push(vertexPos[current]);
+      current = adjacency.get(current)!.find((id) => pending.has(id));
+    }
+    const mean = (values: readonly number[]) => values.reduce((sum, v) => sum + v, 0) / values.length;
+    coasts.push({
+      path: `${outline
+        .map((p, idx) => `${idx === 0 ? 'M' : 'L'}${p.x.toFixed(2)} ${p.y.toFixed(2)}`)
+        .join(' ')} Z`,
+      cx: board.isArchipelago ? mean(outline.map((p) => p.x)) : 0,
+      cy: board.isArchipelago ? mean(outline.map((p) => p.y)) : 0,
+    });
   }
-  return `${ordered
-    .map((vId, idx) => {
-      const p = vertexPos[vId];
-      return `${idx === 0 ? 'M' : 'L'}${p.x.toFixed(2)} ${p.y.toFixed(2)}`;
-    })
-    .join(' ')} Z`;
+  return coasts;
 }
 
 /** Everything is drawn around the middle of the island, which «Gran Flota» has between two tiles. */
@@ -133,6 +150,7 @@ export function buildBoardGeometry(board: GameBoard, hexSize: number): BoardGeom
         token: hex.isHidden ? null : hex.numberToken,
         surface: (hex.isHidden ? 'fog' : hex.isSea ? 'sea' : 'land') as HexGeo['surface'],
         isRich: hex.isRich === true,
+        isIslet: hex.isObsidianIslet === true,
         cx: center.x,
         cy: center.y,
         corners,
@@ -165,9 +183,15 @@ export function buildBoardGeometry(board: GameBoard, hexSize: number): BoardGeom
     if (!a || !b) continue;
     const mx = (a.x + b.x) / 2;
     const my = (a.y + b.y) / 2;
-    const dist = Math.max(1, Math.hypot(mx, my));
-    const nx = mx / dist;
-    const ny = my / dist;
+    // Docks point away from the board or, in an archipelago, from the tile they belong to
+    const shore = board.isArchipelago
+      ? board.edgesById[port.edgeId].adjacentHexIds.find((id) => !board.hexesById[id].isSea)
+      : undefined;
+    const dx = mx - (shore ? hexById[shore].cx : 0);
+    const dy = my - (shore ? hexById[shore].cy : 0);
+    const dist = Math.max(1, Math.hypot(dx, dy));
+    const nx = dx / dist;
+    const ny = dy / dist;
     ports.push({
       id: port.id,
       ratio: port.ratio,
@@ -193,7 +217,8 @@ export function buildBoardGeometry(board: GameBoard, hexSize: number): BoardGeom
     vertexPos,
     edges,
     ports,
-    coastPath: buildCoastPath(board, vertexPos),
+    coasts: buildCoasts(board, vertexPos),
+    isArchipelago: board.isArchipelago === true,
     viewBox: `${-halfExtent} ${-halfExtent} ${halfExtent * 2} ${halfExtent * 2}`,
     oceanRadius,
     islandRadius,

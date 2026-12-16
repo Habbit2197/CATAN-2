@@ -1,16 +1,24 @@
 import { useEffect, useState } from 'react';
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import { BOT_LEVELS } from '../../core/botPlayer.ts';
 import { CAPTAIN_ORDER, getCaptainDef, STARTER_CAPTAINS } from '../../core/captains.ts';
 import type { CaptainId } from '../../core/captains.ts';
 import { SEAT_PRESETS } from '../../core/gameEngine.ts';
 import {
-  DEFAULT_GAME_OPTIONS,
   GRAND_FLEET_MIN_PLAYERS,
+  NEW_MATCH_OPTIONS,
   SEAT_COUNTS,
 } from '../../core/gameOptions.ts';
 import type { GameOptions, SeatCount } from '../../core/gameOptions.ts';
-import type { BotLevel, PlayerConfig } from '../../core/types.ts';
+import {
+  areTeamsEven,
+  getOtherTeam,
+  getSmallerTeam,
+  isAllianceCrew,
+  TEAM_IDS,
+  TEAMS,
+} from '../../core/teams.ts';
+import type { BotLevel, PlayerConfig, TeamId } from '../../core/types.ts';
 import type { useMultiplayerGame } from '../../hooks/useMultiplayerGame.ts';
 import { applyUpdate, useHasNetwork, useUpdateReady } from '../../utils/pwa.ts';
 import { playUiTap } from '../../utils/soundEffects.ts';
@@ -88,11 +96,94 @@ function Choice<T extends string | number>({
   );
 }
 
+/** Same teams that the server deals in an online room. */
+const ALTERNATE_TEAMS = SEAT_PRESETS.reduce<readonly TeamId[]>(
+  (teams) => [...teams, getSmallerTeam(teams.map((teamId) => ({ teamId })))],
+  [],
+);
+
 const SEAT_OPTIONS = SEAT_COUNTS.map((count) => ({
   value: count,
   title: `${count}`,
   hint: count >= GRAND_FLEET_MIN_PLAYERS ? 'Gran Flota' : 'navegantes',
 }));
+
+/** The crew in one list or, with a `teamSize`, under the name of each team. */
+function CrewList<T extends { readonly teamId?: TeamId }>({
+  members,
+  teamSize,
+  isSingle = false,
+  renderSeat,
+}: {
+  readonly members: readonly T[];
+  /** null outside «Alianzas». */
+  readonly teamSize: number | null;
+  readonly isSingle?: boolean;
+  readonly renderSeat: (member: T) => ReactNode;
+}) {
+  if (teamSize === null) {
+    return (
+      <ul className={`crew-list ${isSingle ? 'is-single' : ''}`} aria-label="Navegantes">
+        {members.map(renderSeat)}
+      </ul>
+    );
+  }
+  return (
+    <div className="crew-teams">
+      {TEAM_IDS.map((teamId) => {
+        const team = members.filter((member) => member.teamId === teamId);
+        return (
+          <section
+            key={teamId}
+            className="crew-team"
+            data-team={teamId}
+            style={{ '--team-color': TEAMS[teamId].color } as CSSProperties}
+          >
+            <h3>
+              {TEAMS[teamId].name}
+              <small>
+                {team.length} de {teamSize}
+              </small>
+            </h3>
+            <ul className="crew-list is-single" aria-label={TEAMS[teamId].name}>
+              {team.map(renderSeat)}
+            </ul>
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+function SwapTeamButton({
+  name,
+  teamId,
+  disabled = false,
+  onSwap,
+}: {
+  readonly name: string;
+  readonly teamId: TeamId;
+  readonly disabled?: boolean;
+  readonly onSwap: (teamId: TeamId) => void;
+}) {
+  const target = getOtherTeam(teamId);
+  const label = `Pasar a ${name} al ${TEAMS[target].name}`;
+  return (
+    <button
+      type="button"
+      className="crew-captain crew-swap"
+      aria-label={label}
+      title={label}
+      disabled={disabled}
+      onClick={() => {
+        playUiTap();
+        onSwap(target);
+      }}
+    >
+      <GameIcon name="trade" size={17} />
+    </button>
+  );
+}
 
 function Panel({
   title,
@@ -138,7 +229,7 @@ function LocalSetup({
   const vsBots = mode === 'vs_bots';
   const [seats, setSeats] = useState<SeatCount>(4);
   const [botLevel, setBotLevel] = useState<BotLevel>('navigator');
-  const [options, setOptions] = useState<GameOptions>(DEFAULT_GAME_OPTIONS);
+  const [options, setOptions] = useState<GameOptions>(NEW_MATCH_OPTIONS);
   const [crew, setCrew] = useState(() =>
     SEAT_PRESETS.map((preset, idx) => ({
       ...preset,
@@ -149,6 +240,9 @@ function LocalSetup({
     })),
   );
   const [selectedSeat, setSelectedSeat] = useState(0);
+  /** Team of each seat in «Alianzas», always even: changing one seat swaps it with another. */
+  const [teams, setTeams] = useState<readonly TeamId[]>(ALTERNATE_TEAMS);
+  const isAlliance = options.alliances === true && isAllianceCrew(seats);
   const activeSeat = Math.min(selectedSeat, seats - 1);
   const selected = crew[activeSeat];
 
@@ -156,9 +250,25 @@ function LocalSetup({
     setCrew((prev) => prev.map((seat, idx) => (idx === index ? { ...seat, ...patch } : seat)));
   };
 
+  const changeSeats = (next: SeatCount) => {
+    setSeats(next);
+    setTeams(ALTERNATE_TEAMS);
+  };
+
+  /** Trades places with whoever holds the same position in the other team. */
+  const swapTeam = (index: number) => {
+    const seatsOf = (teamId: TeamId) =>
+      teams.slice(0, seats).flatMap((id, idx) => (id === teamId ? [idx] : []));
+    const own = teams[index];
+    const other = getOtherTeam(own);
+    const partner = seatsOf(other)[seatsOf(own).indexOf(index)];
+    setTeams(teams.map((id, idx) => (idx === index ? other : idx === partner ? own : id)));
+  };
+
   const start = () => {
     onStart(
-      crew.slice(0, seats).map((seat, idx): PlayerConfig => {
+      crew.slice(0, seats).map((base, idx): PlayerConfig => {
+        const seat = isAlliance ? { ...base, teamId: teams[idx] } : base;
         const name = seat.name.trim();
         return vsBots && idx > 0
           ? { ...seat, name: `${name || `Bot ${idx}`} (IA)`, isBot: true, botLevel }
@@ -180,7 +290,7 @@ function LocalSetup({
         </button>
       }
     >
-      <Choice label="Tripulación" options={SEAT_OPTIONS} value={seats} onChange={setSeats} />
+      <Choice label="Tripulación" options={SEAT_OPTIONS} value={seats} onChange={changeSeats} />
       {vsBots && (
         <Choice
           label="Dificultad de la IA"
@@ -192,12 +302,14 @@ function LocalSetup({
       <GameOptionsPicker
         value={options}
         onChange={setOptions}
-        isFleetRequired={seats >= GRAND_FLEET_MIN_PLAYERS}
+        crewSize={seats}
       />
 
-      <div className="crew-list" role="group" aria-label="Navegantes">
-        {crew.slice(0, seats).map((seat, idx) => (
-          <div key={seat.id} className={`crew-seat ${idx === activeSeat ? 'is-active' : ''}`}>
+      <CrewList
+        members={crew.slice(0, seats).map((seat, idx) => ({ seat, idx, teamId: teams[idx] }))}
+        teamSize={isAlliance ? seats / 2 : null}
+        renderSeat={({ seat, idx, teamId }) => (
+          <li key={seat.id} className={`crew-seat ${idx === activeSeat ? 'is-active' : ''}`}>
             <span className="start-player-dot" style={{ backgroundColor: seat.color }} aria-hidden="true" />
             <input
               type="text"
@@ -208,6 +320,13 @@ function LocalSetup({
               placeholder={`Navegante ${idx + 1}`}
               aria-label={vsBots && idx > 0 ? `Nombre de la IA ${idx}` : `Nombre del navegante ${idx + 1}`}
             />
+            {isAlliance && (
+              <SwapTeamButton
+                name={seat.name.trim() || `Navegante ${idx + 1}`}
+                teamId={teamId}
+                onSwap={() => swapTeam(idx)}
+              />
+            )}
             <button
               type="button"
               className="crew-captain"
@@ -220,9 +339,9 @@ function LocalSetup({
             >
               <CaptainEmblem captainId={seat.captainId} size={22} />
             </button>
-          </div>
-        ))}
-      </div>
+          </li>
+        )}
+      />
 
       <CaptainPicker
         label={`Capitán de ${selected.name.trim() || `Navegante ${activeSeat + 1}`}`}
@@ -247,7 +366,7 @@ function OnlineSetup({
   const hasNetwork = useHasNetwork();
   const [tab, setTab] = useState<'create' | 'join'>(inviteCode ? 'join' : 'create');
   const [seats, setSeats] = useState<SeatCount>(4);
-  const [options, setOptions] = useState<GameOptions>(DEFAULT_GAME_OPTIONS);
+  const [options, setOptions] = useState<GameOptions>(NEW_MATCH_OPTIONS);
   const [name, setName] = useState(inviteCode ? '' : SEAT_PRESETS[0].name);
   const [captainId, setCaptainId] = useState<CaptainId>(CAPTAIN_ORDER[0]);
   const [code, setCode] = useState(inviteCode ?? '');
@@ -324,7 +443,7 @@ function OnlineSetup({
           <Choice label="Tripulación" options={SEAT_OPTIONS} value={seats} onChange={setSeats} />
           <GameOptionsPicker
             withTurnLimit
-            isFleetRequired={seats >= GRAND_FLEET_MIN_PLAYERS}
+            crewSize={seats}
             value={options}
             onChange={setOptions}
           />
@@ -368,8 +487,16 @@ function OnlineLobby({
   const isReady = me?.ready === true;
   const unreadyCount = room.players.filter((p) => !p.isHost && !p.ready).length;
   const hasCrew = room.players.length >= 2;
-  const canStart = hasCrew && unreadyCount === 0;
   const hasFreeSeat = room.players.length < room.maxPlayers;
+  const isAlliance = room.options?.alliances === true;
+  const teamProblem = !isAlliance
+    ? null
+    : hasFreeSeat
+      ? `Faltan navegantes: ${room.players.length} de ${room.maxPlayers}`
+      : areTeamsEven(room.players)
+        ? null
+        : 'Iguala los dos equipos';
+  const canStart = hasCrew && unreadyCount === 0 && teamProblem === null;
   const [botLevel, setBotLevel] = useState<BotLevel>('navigator');
 
   return (
@@ -396,7 +523,9 @@ function OnlineLobby({
                 ? 'Falta al menos 1 participante'
                 : canStart
                   ? 'Iniciar partida'
-                  : `Falta que ${unreadyCount === 1 ? '1 navegante confirme' : `${unreadyCount} navegantes confirmen`}`}
+                  : teamProblem !== null
+                    ? teamProblem
+                    : `Falta que ${unreadyCount === 1 ? '1 navegante confirme' : `${unreadyCount} navegantes confirmen`}`}
             </button>
           ) : (
             <button
@@ -422,8 +551,11 @@ function OnlineLobby({
         {!isHost && isReady && ' Listo: el anfitrión iniciará la partida.'}
       </p>
 
-      <ul className="crew-list is-single">
-        {room.players.map((p) => (
+      <CrewList
+        isSingle
+        members={room.players}
+        teamSize={isAlliance ? room.maxPlayers / 2 : null}
+        renderSeat={(p) => (
           <li key={p.id} className={`crew-seat ${p.id === mp.playerId ? 'is-active' : ''}`}>
             <span className="start-player-dot" style={{ backgroundColor: p.color }} aria-hidden="true" />
             <span className="crew-name">
@@ -447,6 +579,14 @@ function OnlineLobby({
               </span>
             )}
             <CaptainEmblem captainId={p.captainId} size={22} />
+            {isAlliance && p.teamId && (isHost || p.id === mp.playerId) && (
+              <SwapTeamButton
+                name={p.name}
+                teamId={p.teamId}
+                disabled={!mp.connected}
+                onSwap={(teamId) => ignoreRejection(mp.selectTeam(teamId, p.id))}
+              />
+            )}
             {isHost && !p.isHost && (p.isBot || !p.connected) && (
               <button
                 type="button"
@@ -462,8 +602,8 @@ function OnlineLobby({
               </button>
             )}
           </li>
-        ))}
-      </ul>
+        )}
+      />
 
       {isHost && hasFreeSeat && (
         <div className="add-bot">
@@ -491,7 +631,7 @@ function OnlineLobby({
       {room.options && (
         <GameOptionsPicker
           withTurnLimit
-          isFleetRequired={room.maxPlayers >= GRAND_FLEET_MIN_PLAYERS}
+          crewSize={room.maxPlayers}
           value={room.options}
           onChange={isHost ? (next) => ignoreRejection(mp.updateRoomOptions(next)) : undefined}
         />

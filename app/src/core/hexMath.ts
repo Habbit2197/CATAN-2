@@ -151,7 +151,54 @@ export function generateLargeHexCoords(): CubeCoord[] {
 }
 
 export function getBoardSizeOf(board: GameBoard): BoardSize {
-  return board.radius === LARGE_BOARD_RADIUS ? 'large' : 'standard';
+  const largeRadius = board.isArchipelago ? ARCHIPELAGO_LAYOUTS.large.radius : LARGE_BOARD_RADIUS;
+  return board.radius === largeRadius ? 'large' : 'standard';
+}
+
+/** Beyond the edge of the board there is only open sea. */
+export function isSeaEdge(board: GameBoard, edge: Edge): boolean {
+  return edge.adjacentHexIds.length === 1 || edge.adjacentHexIds.some((id) => board.hexesById[id].isSea);
+}
+
+export function isLandEdge(board: GameBoard, edge: Edge): boolean {
+  return edge.adjacentHexIds.some((id) => !board.hexesById[id].isSea);
+}
+
+export function isLandVertex(board: GameBoard, vertex: Vertex): boolean {
+  return vertex.adjacentHexIds.some((id) => !board.hexesById[id].isSea);
+}
+
+/** Tile ids of each group of land tiles that touch one another. */
+export function getIslands(board: GameBoard): string[][] {
+  const pending = new Map(board.hexes.filter((hex) => !hex.isSea).map((hex) => [hex.id, hex]));
+  const islands: string[][] = [];
+  for (const start of pending.values()) {
+    pending.delete(start.id);
+    const island = [start];
+    // Grows while it is being walked
+    for (const hex of island) {
+      for (const direction of CUBE_DIRECTIONS) {
+        const neighbour = pending.get(hexId(addCubeCoords(hex.coord, direction)));
+        if (neighbour) {
+          pending.delete(neighbour.id);
+          island.push(neighbour);
+        }
+      }
+    }
+    islands.push(island.map((hex) => hex.id));
+  }
+  return islands;
+}
+
+/** Tiles of the islands with an Islote de Obsidiana, which can only be reached by ship. */
+export function getOuterIsleHexIds(board: GameBoard): ReadonlySet<string> {
+  return new Set(
+    board.isArchipelago
+      ? getIslands(board)
+          .filter((island) => island.some((id) => board.hexesById[id].isObsidianIslet))
+          .flat()
+      : [],
+  );
 }
 
 export function cubeToPixel(coord: CubeCoord, size: number): Point2D {
@@ -185,12 +232,13 @@ export function getProbabilityPips(token: number | null): number {
 
 /** Cards that a port or citadel collects each time the number of `hex` comes up. */
 export function getHexYield(hex: HexTile, building: BuildingType): number {
+  if (hex.isObsidianIslet) return 1;
   return (building === 'city' ? 2 : 1) * (hex.isRich ? 2 : 1);
 }
 
 /** Pips of a tile as far as anyone can see: fog, reefs and water give none; rich tiles, double. */
 export function getVisiblePips(hex: HexTile | undefined): number {
-  if (!hex || hex.isHidden || hex.terrain === 'desert') return 0;
+  if (!hex || hex.isHidden || (hex.terrain === 'desert' && !hex.isObsidianIslet)) return 0;
   return getProbabilityPips(hex.numberToken) * getHexYield(hex, 'settlement');
 }
 
@@ -428,6 +476,8 @@ function assignTokensWithBacktracking(
   return result;
 }
 
+const RESOURCE_TERRAINS: readonly ResourceType[] = ['wood', 'sheep', 'wheat', 'brick', 'ore'];
+
 const ORIGIN: CubeCoord = { q: 0, r: 0, s: 0 };
 
 interface TileContent {
@@ -435,6 +485,7 @@ interface TileContent {
   readonly token: number | null;
   readonly isSea?: boolean;
   readonly isRich?: boolean;
+  readonly isObsidianIslet?: boolean;
 }
 
 const SEA_TILE: TileContent = { terrain: 'desert', token: null, isSea: true };
@@ -517,6 +568,85 @@ function layOutObsidianIsle(
     if (distance === 0) return { terrain: 'ore', token: craterTokens.pop()!, isRich: true };
     return (distance === 1 ? ring.pop() : outer.pop())!;
   });
+}
+
+interface ArchipelagoLayout {
+  readonly radius: number;
+  /** One letter per tile in reading order: main island, outer isle or sea (dot). */
+  readonly map: string;
+  /** The deserts always fall on the main islands. */
+  readonly terrains: Readonly<Record<TerrainType, number>>;
+  readonly tokens: readonly number[];
+}
+
+/**
+ * «Rutas y Corsarios»: two main islands, where everyone starts, and two outer isles, all of
+ * them one or more tiles of water apart.
+ */
+const ARCHIPELAGO_LAYOUTS: Readonly<Record<BoardSize, ArchipelagoLayout>> = {
+  standard: {
+    radius: 3,
+    map: ['MMM.', 'MMM.O', 'MMM..O', '.......', 'O..MMM', 'O.MMM', '.MMM'].join(''),
+    terrains: { wood: 4, sheep: 4, wheat: 4, brick: 4, ore: 3, desert: 1 },
+    tokens: [...NUMBER_TOKENS, 4],
+  },
+  large: {
+    radius: 4,
+    map: [
+      'MMMM.', 'MMMM.O', 'MMMM.OO', 'MMM.....', '.........', '.....MMM', 'OO.MMMM', 'O.MMMM', '.MMMM',
+    ].join(''),
+    terrains: { wood: 7, sheep: 7, wheat: 7, brick: 6, ore: 5, desert: 2 },
+    tokens: [...LARGE_NUMBER_TOKENS, 4, 5, 9, 10],
+  },
+};
+
+/** Good numbers, but not the best ones. */
+const ISLET_TOKENS: readonly number[] = [5, 9];
+
+function layOutArchipelago(
+  coords: readonly CubeCoord[],
+  rng: () => number,
+  layout: ArchipelagoLayout,
+  mapMode: MapMode,
+): TileContent[] {
+  // The same islands face a different way each time: any of the 12 symmetries of the hexagon
+  const turns = Math.floor(rng() * 6);
+  const isMirrored = rng() < 0.5;
+  const kindById = new Map<string, string>();
+  coords.forEach((coord, index) => {
+    let { q, r, s } = coord;
+    for (let i = 0; i < turns; i++) [q, r, s] = [-r, -s, -q];
+    kindById.set(hexId(isMirrored ? { q: r, r: q, s } : { q, r, s }), layout.map[index]);
+  });
+  const kinds = coords.map((coord) => kindById.get(hexId(coord)));
+  const tiles = coords.map((): TileContent => SEA_TILE);
+
+  const outer = shuffle(coords.flatMap((_, i) => (kinds[i] === 'O' ? [i] : [])), rng);
+  const firstIslet = outer[0];
+  const opposite = outer.find((i) => hexDistance(coords[i], coords[firstIslet]) > layout.radius)!;
+  const islets = [firstIslet, opposite];
+  shuffle(ISLET_TOKENS, rng).forEach((token, i) => {
+    tiles[islets[i]] = { terrain: 'desert', token, isObsidianIslet: true };
+  });
+
+  const main = shuffle(coords.flatMap((_, i) => (kinds[i] === 'M' ? [i] : [])), rng);
+  for (const i of main.splice(0, layout.terrains.desert)) tiles[i] = REEF_TILE;
+
+  const resources = [...main, ...outer.filter((i) => !islets.includes(i))];
+  const terrains = shuffle(
+    RESOURCE_TERRAINS.flatMap((terrain) => Array<TerrainType>(layout.terrains[terrain]).fill(terrain)),
+    rng,
+  );
+  const tokens = assignNumberTokens(
+    resources.map((i) => ({ id: hexId(coords[i]), coord: coords[i] })),
+    rng,
+    mapMode,
+    layout.tokens,
+  );
+  resources.forEach((i, n) => {
+    tiles[i] = { terrain: terrains[n], token: tokens.get(hexId(coords[i]))! };
+  });
+  return tiles;
 }
 
 function assignNumberTokens(
@@ -605,23 +735,78 @@ export function generatePorts(
   });
 }
 
+/** Docks spread along the coasts of the main islands; the outer isles have none. */
+function generateArchipelagoPorts(
+  board: Omit<GameBoard, 'ports'>,
+  rng: () => number,
+  specs: readonly PortSpec[],
+): Port[] {
+  const withoutPorts: GameBoard = { ...board, ports: [] };
+  const outerIds = getOuterIsleHexIds(withoutPorts);
+  const mainIslands = getIslands(withoutPorts).filter((island) => !outerIds.has(island[0]));
+  const shuffledSpecs = shuffle(specs, rng);
+  return mainIslands.flatMap((island, n) => {
+    const centres = island.map((id) => cubeToPixel(board.hexesById[id].coord, 1));
+    const centreX = centres.reduce((sum, { x }) => sum + x, 0) / centres.length;
+    const centreY = centres.reduce((sum, { y }) => sum + y, 0) / centres.length;
+    const coast = board.edges
+      .filter(
+        (edge) => isSeaEdge(withoutPorts, edge) && edge.adjacentHexIds.some((id) => island.includes(id)),
+      )
+      .map((edge) => {
+        const [a, b] = edge.vertexIds.map((id) =>
+          latticeToPixel(board.verticesById[id].u, board.verticesById[id].v, 1),
+        );
+        return { edge, angle: Math.atan2((a.y + b.y) / 2 - centreY, (a.x + b.x) / 2 - centreX) };
+      })
+      .sort((a, b) => a.angle - b.angle);
+    const ownSpecs = shuffledSpecs.filter((_, i) => i % mainIslands.length === n);
+    const start = Math.floor(rng() * coast.length);
+    return ownSpecs.map((spec, i): Port => {
+      const { edge } = coast[(start + Math.floor((i * coast.length) / ownSpecs.length)) % coast.length];
+      return { id: `port:${edge.id}`, edgeId: edge.id, vertexIds: edge.vertexIds, ...spec };
+    });
+  });
+}
+
+/** The corsair ship starts as far from the coasts as it can. */
+function pickPirateHexId(hexes: readonly HexTile[], rng: () => number): string {
+  const sea = shuffle(hexes.filter((hex) => hex.isSea), rng);
+  const landAround = (hex: HexTile) =>
+    hexes.filter((other) => !other.isSea && areHexesAdjacent(hex.coord, other.coord)).length;
+  return sea.reduce((best, hex) => (landAround(hex) < landAround(best) ? hex : best)).id;
+}
+
 /**
  * Generates a randomized radius-2 Catan board (19 hexes, 54 vertices, 72 edges, 9 ports)
  * with the robber on the desert. In 'balanced' mode (default) no red numbers (6 or 8)
  * are adjacent; 'random' mode lets the tokens fall anywhere. 'fog' and 'obsidian_isle' are
  * scenarios on the same grid (see MapMode). The 'large' size of «Gran Flota» has 30 hexes,
- * 80 vertices, 109 edges and 11 ports, with a second desert.
+ * 80 vertices, 109 edges and 11 ports, with a second desert. `isArchipelago` lays out the
+ * four islands of «Rutas y Corsarios» instead, on 37 hexes (61 when large); of the map modes
+ * it only tells 'random' apart.
  */
 export function generateBoard(
   rng: () => number = Math.random,
   mapMode: MapMode = 'balanced',
   size: BoardSize = 'standard',
+  isArchipelago: boolean = false,
 ): GameBoard {
   const isLarge = size === 'large';
-  const coords = isLarge ? generateLargeHexCoords() : generateHexCoords(BOARD_RADIUS);
+  const archipelago = isArchipelago ? ARCHIPELAGO_LAYOUTS[size] : null;
+  if (archipelago && mapMode !== 'random') mapMode = 'balanced';
+  const coords = archipelago
+    ? generateHexCoords(archipelago.radius)
+    : isLarge
+      ? generateLargeHexCoords()
+      : generateHexCoords(BOARD_RADIUS);
   const topology = buildBoardTopology(coords);
-  const isle = mapMode === 'obsidian_isle' ? layOutObsidianIsle(coords, rng, size) : null;
-  const terrains = isle ? isle.map((tile) => tile.terrain) : shuffle(isLarge ? LARGE_TERRAIN_POOL : TERRAIN_POOL, rng);
+  const layout = archipelago
+    ? layOutArchipelago(coords, rng, archipelago, mapMode)
+    : mapMode === 'obsidian_isle'
+      ? layOutObsidianIsle(coords, rng, size)
+      : null;
+  const terrains = layout ? layout.map((tile) => tile.terrain) : shuffle(isLarge ? LARGE_TERRAIN_POOL : TERRAIN_POOL, rng);
   const isCoastal = (coord: CubeCoord) =>
     coords.filter((other) => areHexesAdjacent(coord, other)).length < 6;
   const isFoggy = (coord: CubeCoord) => mapMode === 'fog' && isCoastal(coord);
@@ -644,8 +829,8 @@ export function generateBoard(
   }));
 
   const resourceHexes = hexDescriptors.filter((hex) => hex.terrain !== 'desert');
-  const tokensByHexId = isle
-    ? new Map(hexDescriptors.map((hex, index) => [hex.id, isle[index].token]))
+  const tokensByHexId = layout
+    ? new Map(hexDescriptors.map((hex, index) => [hex.id, layout[index].token]))
     : assignNumberTokens(
         resourceHexes,
         rng,
@@ -654,18 +839,22 @@ export function generateBoard(
       );
 
   const robberHexId =
-    hexDescriptors.find((hex, index) => hex.terrain === 'desert' && !isle?.[index].isSea)?.id ?? '';
+    hexDescriptors.find(
+      (hex, index) =>
+        hex.terrain === 'desert' && !layout?.[index].isSea && !layout?.[index].isObsidianIslet,
+    )?.id ?? '';
   const hexes: HexTile[] = hexDescriptors.map((hex, index) => {
-    const isDesert = hex.terrain === 'desert';
+    const tile = layout?.[index];
     return {
       id: hex.id,
       coord: hex.coord,
       terrain: hex.terrain,
-      numberToken: isDesert ? null : (tokensByHexId.get(hex.id) ?? null),
+      numberToken: tokensByHexId.get(hex.id) ?? null,
       hasRobber: hex.id === robberHexId,
       ...(isFoggy(hex.coord) ? { isHidden: true } : {}),
-      ...(isle?.[index].isSea ? { isSea: true } : {}),
-      ...(isle?.[index].isRich ? { isRich: true } : {}),
+      ...(tile?.isSea ? { isSea: true } : {}),
+      ...(tile?.isRich ? { isRich: true } : {}),
+      ...(tile?.isObsidianIslet ? { isObsidianIslet: true } : {}),
       vertexIds: topology.hexVertexIds[hex.id],
       edgeIds: topology.hexEdgeIds[hex.id],
     };
@@ -686,23 +875,23 @@ export function generateBoard(
     edgesById[edge.id] = edge;
   }
 
-  const ports = generatePorts(
-    topology.edges,
-    verticesById,
-    rng,
-    isLarge ? LARGE_PORT_SPECS : PORT_SPECS,
-  );
-
-  return {
-    radius: isLarge ? LARGE_BOARD_RADIUS : BOARD_RADIUS,
+  const specs = isLarge ? LARGE_PORT_SPECS : PORT_SPECS;
+  const board: Omit<GameBoard, 'ports'> = {
+    radius: archipelago?.radius ?? (isLarge ? LARGE_BOARD_RADIUS : BOARD_RADIUS),
     hexes,
     vertices: topology.vertices,
     edges: topology.edges,
-    ports,
     hexesById,
     verticesById,
     edgesById,
     robberHexId,
     mapMode,
+    ...(archipelago ? { isArchipelago: true, pirateHexId: pickPirateHexId(hexes, rng) } : {}),
+  };
+  return {
+    ...board,
+    ports: archipelago
+      ? generateArchipelagoPorts(board, rng, specs)
+      : generatePorts(topology.edges, verticesById, rng, specs),
   };
 }

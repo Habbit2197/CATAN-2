@@ -1,15 +1,17 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getHexYield, getVertexPips } from '../core/hexMath.ts';
-import type { DiscoveryEvent, GameBoard } from '../core/types.ts';
+import { getVertexPips, isLandVertex } from '../core/hexMath.ts';
+import type { DiscoveryEvent, EnclaveType, GameBoard } from '../core/types.ts';
 import { BIOME_PALETTE, BiomeDefs, BiomeTileFace } from './board/BiomeArt.tsx';
 import {
   City3D,
   Corsair3D,
+  Enclave3D,
   NumberToken,
   PieceDefs,
   PortDock,
   Road3D,
   Settlement3D,
+  Ship3D,
 } from './board/BoardPieces.tsx';
 import {
   buildBoardGeometry,
@@ -19,10 +21,10 @@ import {
   TILE_DEPTH,
   TILE_INSET,
 } from './board/boardGeometry.ts';
-import type { BoardGeometry, HexGeo } from './board/boardGeometry.ts';
+import type { BoardGeometry, CoastGeo, HexGeo } from './board/boardGeometry.ts';
 import { ResourceFloats } from './board/ResourceFloats.tsx';
 import type { ResourceFlightItem, ResourceFloatItem } from './board/ResourceFloats.tsx';
-import { FogTileFace, RichPlaque, ScenarioDefs, SeaTileFace } from './board/ScenarioTiles.tsx';
+import { FogTileFace, IsletTileFace, RichPlaque, ScenarioDefs, SeaTileFace } from './board/ScenarioTiles.tsx';
 import { GameIcon } from './hud/GameIcons.tsx';
 
 export type BoardSelection =
@@ -30,11 +32,13 @@ export type BoardSelection =
   | { readonly kind: 'vertex'; readonly id: string }
   | { readonly kind: 'edge'; readonly id: string };
 
-export type BuildMode = 'road' | 'settlement' | 'city' | null;
+export type BuildMode = 'road' | 'ship' | 'settlement' | 'city' | null;
 
 export interface PlacedBuilding {
   readonly color: string;
   readonly isCity: boolean;
+  /** Trade of a citadel in «Islas de Obsidiana». */
+  readonly enclave?: EnclaveType;
   /** Owner id, used to send production chips into the viewer's own hand. */
   readonly ownerId?: string;
 }
@@ -63,7 +67,11 @@ export interface HexBoardProps {
   readonly legalEdgeIds?: readonly string[];
   readonly legalHexIds?: readonly string[];
   readonly roads?: Readonly<Record<string, string>>;
+  /** Ships of «Rutas y Corsarios» by edge, with the colour of their owner. */
+  readonly ships?: Readonly<Record<string, string>>;
   readonly settlements?: Readonly<Record<string, PlacedBuilding>>;
+  /** Cards that the building on a vertex collects from a tile that comes up. */
+  readonly getYield?: (hexId: string, vertexId: string) => number;
   readonly enableNavigation?: boolean;
   /** Latest tiles cleared of fog: their mist lifts and their resource flies to the finder. */
   readonly discovery?: DiscoveryEvent | null;
@@ -115,6 +123,7 @@ const EMPTY_IDS: readonly string[] = [];
 const KEY_SEPARATOR = '\n';
 const EMPTY_ROADS: Readonly<Record<string, string>> = {};
 const EMPTY_BUILDINGS: Readonly<Record<string, PlacedBuilding>> = {};
+const NO_YIELD = () => 0;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -137,6 +146,11 @@ function insetCorners(hex: HexGeo, factor: number): { x: number; y: number }[] {
     x: (c.x - hex.cx) * factor,
     y: (c.y - hex.cy) * factor,
   }));
+}
+
+/** Surf and beaches follow the shape of their own island. */
+function scaleCoast({ cx, cy }: CoastGeo, factor: number): string {
+  return `translate(${cx} ${cy}) scale(${factor}) translate(${-cx} ${-cy})`;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -308,15 +322,18 @@ const SwellLayer = memo(function SwellLayer({
       className={`board-layer board-layer-swell swell-phase-${phase}`}
       aria-hidden="true"
     >
-      <path
-        d={geo.coastPath}
-        fill="none"
-        stroke="#e7f6f3"
-        strokeOpacity="0.55"
-        strokeWidth={geo.hexSize * 0.045}
-        strokeLinejoin="round"
-        transform="scale(1.07)"
-      />
+      {geo.coasts.map((coast) => (
+        <path
+          key={coast.path}
+          d={coast.path}
+          fill="none"
+          stroke="#e7f6f3"
+          strokeOpacity="0.55"
+          strokeWidth={geo.hexSize * 0.045}
+          strokeLinejoin="round"
+          transform={scaleCoast(coast, 1.07)}
+        />
+      ))}
     </svg>
   );
 });
@@ -327,21 +344,39 @@ const IslandBaseLayer = memo(function IslandBaseLayer({ geo }: { readonly geo: B
   const cliff = size * TILE_DEPTH * 1.4;
   return (
     <g pointerEvents="none">
-      <path d={geo.coastPath} fill="#3f8f8c" stroke="#3f8f8c" strokeWidth={size * 0.62} strokeLinejoin="round" opacity="0.5" />
-      <path d={geo.coastPath} fill="#5aa9a0" stroke="#5aa9a0" strokeWidth={size * 0.4} strokeLinejoin="round" opacity="0.55" />
+      {geo.coasts.map((coast) => (
+        <IslandBase key={coast.path} coast={coast} size={size} cliff={cliff} />
+      ))}
+    </g>
+  );
+});
+
+function IslandBase({
+  coast,
+  size,
+  cliff,
+}: {
+  readonly coast: CoastGeo;
+  readonly size: number;
+  readonly cliff: number;
+}) {
+  return (
+    <g>
+      <path d={coast.path} fill="#3f8f8c" stroke="#3f8f8c" strokeWidth={size * 0.62} strokeLinejoin="round" opacity="0.5" />
+      <path d={coast.path} fill="#5aa9a0" stroke="#5aa9a0" strokeWidth={size * 0.4} strokeLinejoin="round" opacity="0.55" />
       <path
-        d={geo.coastPath}
+        d={coast.path}
         fill="none"
         stroke="#f4f1e4"
         strokeOpacity="0.5"
         strokeWidth="1.4"
         strokeLinejoin="round"
         strokeDasharray="7 5"
-        transform="scale(1.035)"
+        transform={scaleCoast(coast, 1.035)}
       />
       {/* Cliff thickness under the island */}
       <path
-        d={geo.coastPath}
+        d={coast.path}
         fill="#4a3623"
         stroke="#4a3623"
         strokeWidth={size * 0.2}
@@ -349,13 +384,13 @@ const IslandBaseLayer = memo(function IslandBaseLayer({ geo }: { readonly geo: B
         transform={`translate(${size * SHADOW_VECTOR.x} ${cliff})`}
       />
       {/* Beach */}
-      <path d={geo.coastPath} fill="#d8c08b" stroke="#d8c08b" strokeWidth={size * 0.2} strokeLinejoin="round" />
-      <path d={geo.coastPath} fill="none" stroke="#f3e5bd" strokeWidth={size * 0.05} strokeLinejoin="round" transform="scale(1.012)" />
+      <path d={coast.path} fill="#d8c08b" stroke="#d8c08b" strokeWidth={size * 0.2} strokeLinejoin="round" />
+      <path d={coast.path} fill="none" stroke="#f3e5bd" strokeWidth={size * 0.05} strokeLinejoin="round" transform={scaleCoast(coast, 1.012)} />
       {/* Dark soil visible in the seams between raised tiles (ambient occlusion) */}
-      <path d={geo.coastPath} fill="#2a1d12" />
+      <path d={coast.path} fill="#2a1d12" />
     </g>
   );
-});
+}
 
 const PortsLayer = memo(function PortsLayer({ geo }: { readonly geo: BoardGeometry }) {
   return (
@@ -370,7 +405,7 @@ const PortsLayer = memo(function PortsLayer({ geo }: { readonly geo: BoardGeomet
 const TileView = memo(function TileView({ hex, hexSize }: { readonly hex: HexGeo; readonly hexSize: number }) {
   const top = insetCorners(hex, TILE_INSET);
   const depth = hexSize * TILE_DEPTH * 0.6;
-  const pal = BIOME_PALETTE[hex.surface === 'fog' ? 'ore' : hex.terrain];
+  const pal = BIOME_PALETTE[hex.surface === 'fog' || hex.isIslet ? 'ore' : hex.terrain];
   const scale = (hexSize * TILE_INSET) / 50;
   const drop = (p: { x: number; y: number }) => ({ x: p.x, y: p.y + depth });
   if (hex.surface === 'sea') {
@@ -404,6 +439,8 @@ const TileView = memo(function TileView({ hex, hexSize }: { readonly hex: HexGeo
       <g transform={`scale(${scale})`}>
         {hex.surface === 'fog' ? (
           <FogTileFace />
+        ) : hex.isIslet ? (
+          <IsletTileFace />
         ) : (
           <BiomeTileFace terrain={hex.terrain} flip={hex.variant === 1} />
         )}
@@ -418,12 +455,17 @@ const TileView = memo(function TileView({ hex, hexSize }: { readonly hex: HexGeo
   );
 });
 
-const TilesLayer = memo(function TilesLayer({ geo }: { readonly geo: BoardGeometry }) {
+const TilesLayer = memo(function TilesLayer({
+  geo,
+  isSea,
+}: {
+  readonly geo: BoardGeometry;
+  readonly isSea: boolean;
+}) {
   return (
-    <g pointerEvents="none">
-      {/* Water first: the walls of the land around it stand over its edge */}
-      {[...geo.hexes]
-        .sort((a, b) => Number(b.surface === 'sea') - Number(a.surface === 'sea'))
+    <g pointerEvents="none" opacity={isSea && geo.isArchipelago ? 0.72 : undefined}>
+      {geo.hexes
+        .filter((hex) => (hex.surface === 'sea') === isSea)
         .map((hex) => (
           <TileView key={hex.id} hex={hex} hexSize={geo.hexSize} />
         ))}
@@ -441,8 +483,9 @@ function GhostShape({
 }) {
   if (ghost.kind === 'edge') {
     const edge = geo.edges.find((e) => e.id === ghost.id);
+    const Route = ghost.piece === 'ship' ? Ship3D : Road3D;
     return edge ? (
-      <Road3D
+      <Route
         x1={edge.a.x}
         y1={edge.a.y}
         x2={edge.b.x}
@@ -481,7 +524,7 @@ const IdleGhosts = memo(function IdleGhosts({
         <GhostShape
           key={id}
           geo={geo}
-          ghost={{ kind: piece === 'road' ? 'edge' : 'vertex', id, piece, color }}
+          ghost={{ kind: piece === 'road' || piece === 'ship' ? 'edge' : 'vertex', id, piece, color }}
         />
       ))}
     </g>
@@ -502,7 +545,7 @@ const PipsLayer = memo(function PipsLayer({
   return (
     <svg viewBox={geo.viewBox} className="board-layer board-fx-pips" aria-hidden="true">
       {geo.vertices
-        .filter((v) => !settlements[v.id])
+        .filter((v) => !settlements[v.id] && (!board.isArchipelago || isLandVertex(board, board.verticesById[v.id])))
         .map((v) => {
           const { pips, hiddenHexes } = getVertexPips(board, v.id);
           const isBlocked = board.verticesById[v.id].adjacentVertexIds.some((id) => settlements[id]);
@@ -627,7 +670,9 @@ export function HexBoard({
   legalEdgeIds,
   legalHexIds,
   roads = EMPTY_ROADS,
+  ships = EMPTY_ROADS,
   settlements = EMPTY_BUILDINGS,
+  getYield = NO_YIELD,
   enableNavigation = true,
   discovery = null,
   guide = null,
@@ -686,10 +731,11 @@ export function HexBoard({
       (legalVertexSet ? legalVertexSet.has(id) : !settlements[id]),
     [buildMode, legalVertexSet, settlements],
   );
+  const isRouteMode = buildMode === 'road' || buildMode === 'ship';
   const isEdgeTarget = useCallback(
     (id: string) =>
-      buildMode === 'road' && !roads[id] && (legalEdgeSet ? legalEdgeSet.has(id) : true),
-    [buildMode, legalEdgeSet, roads],
+      isRouteMode && !roads[id] && !ships[id] && (legalEdgeSet ? legalEdgeSet.has(id) : true),
+    [isRouteMode, legalEdgeSet, roads, ships],
   );
 
   const pulseVertexIds = useMemo(
@@ -697,8 +743,8 @@ export function HexBoard({
     [buildMode, geo, isVertexTarget],
   );
   const pulseEdges = useMemo(
-    () => (buildMode === 'road' ? geo.edges.filter((e) => isEdgeTarget(e.id)) : []),
-    [buildMode, geo, isEdgeTarget],
+    () => (isRouteMode ? geo.edges.filter((e) => isEdgeTarget(e.id)) : []),
+    [geo, isEdgeTarget, isRouteMode],
   );
   const pulseHexes = useMemo(
     () => (legalHexSet ? geo.hexes.filter((h) => legalHexSet.has(h.id)) : []),
@@ -910,8 +956,8 @@ export function HexBoard({
 
   /* --------------------------- Production feedback -------------------------- */
 
-  const latestForFloatsRef = useRef({ board, settlements, highlightedHexIds, viewerPlayerId });
-  latestForFloatsRef.current = { board, settlements, highlightedHexIds, viewerPlayerId };
+  const latestForFloatsRef = useRef({ board, settlements, getYield, highlightedHexIds, viewerPlayerId });
+  latestForFloatsRef.current = { board, settlements, getYield, highlightedHexIds, viewerPlayerId };
   const lastPulseRef = useRef(highlightPulseKey);
 
   useEffect(() => {
@@ -928,7 +974,7 @@ export function HexBoard({
         if (!building) continue;
         const key = `${vertexId}:${hex.terrain}`;
         const prev = gains.get(key);
-        const produced = getHexYield(hex, building.isCity ? 'city' : 'settlement');
+        const produced = latest.getYield(hexId, vertexId);
         const amount = (prev?.amount ?? 0) + produced;
         for (let n = 0; building.ownerId && n < produced; n++) {
           tokens.push({
@@ -1009,6 +1055,14 @@ export function HexBoard({
     [geo, roads],
   );
 
+  const shipPieces = useMemo(
+    () =>
+      geo.edges
+        .filter((edge) => ships[edge.id])
+        .sort((a, b) => a.a.y + a.b.y - (b.a.y + b.b.y)),
+    [geo, ships],
+  );
+
   const buildingPieces = useMemo(
     () =>
       Object.entries(settlements)
@@ -1019,6 +1073,7 @@ export function HexBoard({
   );
 
   const robberHex = geo.hexById[board.robberHexId];
+  const pirateHex = board.pirateHexId ? geo.hexById[board.pirateHexId] : undefined;
 
   // Hover preview in build mode (desktop); an explicit ghost (pending confirm) wins.
   const effectiveGhost: GhostPiece | null = useMemo(() => {
@@ -1028,12 +1083,12 @@ export function HexBoard({
       return { kind: 'vertex', id: hovered.id, piece: buildMode, color: ghostColor };
     }
     if (hovered.kind === 'edge' && isEdgeTarget(hovered.id)) {
-      return { kind: 'edge', id: hovered.id, piece: 'road', color: ghostColor };
+      return { kind: 'edge', id: hovered.id, piece: buildMode, color: ghostColor };
     }
     return null;
   }, [buildMode, ghost, ghostColor, hovered, isEdgeTarget, isVertexTarget]);
 
-  const targetIds = buildMode === 'road' ? pulseEdges : pulseVertexIds;
+  const targetIds = isRouteMode ? pulseEdges : pulseVertexIds;
   const showIdleGhosts =
     Boolean(ghostColor) && targetIds.length > 0 && targetIds.length <= MAX_IDLE_GHOSTS;
   const idleGhostKey = showIdleGhosts
@@ -1106,9 +1161,27 @@ export function HexBoard({
                 <ScenarioDefs />
               </defs>
 
+              {/* Lagoons lie on their island; the open sea goes under shores and docks */}
+              {geo.isArchipelago && <TilesLayer geo={geo} isSea />}
               <IslandBaseLayer geo={geo} />
               <PortsLayer geo={geo} />
-              <TilesLayer geo={geo} />
+              {!geo.isArchipelago && <TilesLayer geo={geo} isSea />}
+              <TilesLayer geo={geo} isSea={false} />
+
+              {/* Waters closed by the Buque Corsario */}
+              {pirateHex && (
+                <polygon
+                  points={pirateHex.points}
+                  fill="rgba(10, 8, 18, 0.28)"
+                  stroke="#e0566a"
+                  strokeOpacity="0.85"
+                  strokeWidth={2.6 * k}
+                  strokeDasharray={`${9 * k} ${6 * k}`}
+                  strokeLinejoin="round"
+                  pointerEvents="none"
+                  data-pirate-hex={pirateHex.id}
+                />
+              )}
 
               {/* Robber target outlines (static during MOVE_ROBBER) */}
               {pulseHexes.length > 0 && (
@@ -1175,6 +1248,21 @@ export function HexBoard({
                 )}
               </g>
 
+              {/* Ships */}
+              <g>
+                {shipPieces.map((edge) => (
+                  <Ship3D
+                    key={edge.id}
+                    x1={edge.a.x}
+                    y1={edge.a.y}
+                    x2={edge.b.x}
+                    y2={edge.b.y}
+                    color={ships[edge.id]}
+                    hexSize={hexSize}
+                  />
+                ))}
+              </g>
+
               {hoverEdge && (
                 <line
                   x1={hoverEdge.a.x}
@@ -1210,7 +1298,9 @@ export function HexBoard({
               <g>
                 {buildingPieces.map(({ vertexId, building, pos }) => (
                   <g key={`${vertexId}:${building.isCity ? 'c' : 's'}`} transform={`translate(${pos.x} ${pos.y})`}>
-                    {building.isCity ? (
+                    {building.enclave ? (
+                      <Enclave3D enclave={building.enclave} color={building.color} hexSize={hexSize} />
+                    ) : building.isCity ? (
                       <City3D color={building.color} hexSize={hexSize} />
                     ) : (
                       <Settlement3D color={building.color} hexSize={hexSize} />
@@ -1235,6 +1325,12 @@ export function HexBoard({
               {robberHex && (
                 <g key={robberHex.id} transform={`translate(${robberHex.cx} ${robberHex.cy - hexSize * 0.05})`}>
                   <Corsair3D hexSize={hexSize} />
+                </g>
+              )}
+
+              {pirateHex && (
+                <g key={`pirate-${pirateHex.id}`} transform={`translate(${pirateHex.cx} ${pirateHex.cy})`}>
+                  <Corsair3D hexSize={hexSize} isPirate />
                 </g>
               )}
 

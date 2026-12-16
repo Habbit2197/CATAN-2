@@ -1,5 +1,7 @@
 import { CAPTAINS, STARTER_CAPTAINS } from '../core/captains.ts';
 import type { CaptainId } from '../core/captains.ts';
+import { isMatchWinner } from '../core/gameEngine.ts';
+import { areAllies } from '../core/teams.ts';
 import type { GameState } from '../core/types.ts';
 
 /** Nautical medals: decided from the match state and kept on this device. */
@@ -61,14 +63,18 @@ export function evaluateAchievements(state: GameState, playerId: string): Achiev
   if (state.longestRoadOwnerId === playerId && state.largestArmyOwnerId === playerId) {
     earned.push('dominion');
   }
-  if (state.phase !== 'GAME_OVER' || state.winnerId !== playerId) return earned;
+  if (state.phase !== 'GAME_OVER' || !isMatchWinner(state, playerId)) return earned;
 
   const captainMedal = ACHIEVEMENTS.find((medal) => medal.captainId === me.captainId);
   if (captainMedal) earned.push(captainMedal.id);
   if (state.turnSequence < SWIFT_WIN_TURNS) earned.push('swift');
   // Absent on servers that do not count it yet: unknown is not zero
   if (me.stats.portTradesMade === 0) earned.push('no_ports');
-  if (state.players.some((p) => p.isBot && p.botLevel === 'strategist')) {
+  if (
+    state.players.some(
+      (p) => p.isBot && p.botLevel === 'strategist' && !areAllies(state, playerId, p.id),
+    )
+  ) {
     earned.push('beat_strategist');
   }
   return earned;

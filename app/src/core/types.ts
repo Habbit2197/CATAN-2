@@ -35,6 +35,11 @@ export interface HexTile {
   readonly isSea?: boolean;
   /** Pays double: the central volcano of 'obsidian_isle'. */
   readonly isRich?: boolean;
+  /**
+   * «Rutas y Corsarios»: its number gives one resource of the owner's choice per building.
+   * The terrain is 'desert', so that it never counts as a fixed resource.
+   */
+  readonly isObsidianIslet?: boolean;
   /** 6 corner vertex IDs in clockwise order starting from top (-90 deg). */
   readonly vertexIds: readonly string[];
   /** 6 boundary edge IDs in clockwise order starting from top-right edge. */
@@ -88,6 +93,10 @@ export interface GameBoard {
   readonly robberHexId: string;
   /** How the number tokens were laid out. Optional for backwards compatibility. */
   readonly mapMode?: MapMode;
+  /** «Rutas y Corsarios»: islands split by navigable water, with ships and a corsair ship. */
+  readonly isArchipelago?: boolean;
+  /** Water tile held by the Buque Corsario: no ship can be built on its edges. */
+  readonly pirateHexId?: string;
 }
 
 /** Seat colours in joining order; the last two arrive with «Gran Flota» (5-6 players). */
@@ -108,6 +117,8 @@ export type GamePhase =
   | 'SETUP_ROUND_2'
   | 'ROLL_DICE'
   | 'MOVE_ROBBER'
+  /** «Rutas y Corsarios»: the owners listed in `pendingIsletChoices` pick their resource. */
+  | 'CHOOSE_RESOURCE'
   | 'MAIN_ACTION'
   /** 5-6 players only: between turns, each rival may build or buy a card. */
   | 'SPECIAL_BUILD'
@@ -117,10 +128,21 @@ export type SetupStep = 'SETTLEMENT' | 'ROAD';
 
 export type BuildingType = 'settlement' | 'city';
 
+/** «Islas de Obsidiana»: Lonja Mercante, Fortaleza Costera and Astillero. */
+export type EnclaveType = 'market' | 'fortress' | 'shipyard';
+
 export interface Building {
   readonly ownerId: string;
   readonly type: BuildingType;
+  /** Trade of a citadel. Absent in ports and in «Travesía Clásica». */
+  readonly enclave?: EnclaveType;
 }
+
+/** 'obsidian' specialises citadels and brings tides; 'classic' plays without either. */
+export type Ruleset = 'obsidian' | 'classic';
+
+/** Aguas Calmas, Vientos Alisios, Fiebre Volcánica and Bloqueo de Corsarios. */
+export type TideId = 'calm' | 'trade_winds' | 'volcanic_fever' | 'blockade';
 
 export type ResourceHand = Readonly<Record<ResourceType, number>>;
 
@@ -142,6 +164,9 @@ export interface ManeuverCard {
 /** AI strength: Aprendiz, Navegante, Gran Estratega. */
 export type BotLevel = 'apprentice' | 'navigator' | 'strategist';
 
+/** «Alianzas»: Equipo Ámbar and Equipo Obsidiana. */
+export type TeamId = 'amber' | 'obsidian';
+
 export interface PlayerConfig {
   readonly id?: string;
   readonly name: string;
@@ -149,10 +174,14 @@ export interface PlayerConfig {
   readonly isBot?: boolean;
   readonly botLevel?: BotLevel;
   readonly captainId?: CaptainId;
+  /** «Alianzas» only: every player has one, or none has. */
+  readonly teamId?: TeamId;
 }
 
 export interface PlayerStats {
   readonly roadsBuilt: number;
+  /** Only counted in «Rutas y Corsarios». */
+  readonly shipsBuilt?: number;
   readonly settlementsBuilt: number;
   readonly citiesBuilt: number;
   readonly resourcesCollected: number;
@@ -163,7 +192,7 @@ export interface PlayerStats {
   readonly tideTradesMade: number;
   /** Subset of tradesMade closed with another navigator (each one counts for both sides). */
   readonly playerTradesMade?: number;
-  /** Subset of tradesMade with the bank at a rate that only a harbour gives. */
+  /** Subset of tradesMade with the bank that a harbour made cheaper. */
   readonly portTradesMade?: number;
 }
 
@@ -174,6 +203,8 @@ export interface PlayerState {
   readonly isBot: boolean;
   /** Only meaningful for bots; absent means 'navigator'. */
   readonly botLevel?: BotLevel;
+  /** Set in «Alianzas» matches. */
+  readonly teamId?: TeamId;
   readonly captainId: CaptainId;
   readonly captainRoadDiscountUsed: boolean;
   readonly captainCityDiscountUsed: boolean;
@@ -222,6 +253,14 @@ export interface StealEvent {
   readonly resource: ResourceType | null;
 }
 
+/** Public record of the latest cards that a player gave to an ally for nothing. */
+export interface GiftEvent {
+  readonly id: number;
+  readonly fromPlayerId: string;
+  readonly toPlayerId: string;
+  readonly cards: ResourceHand;
+}
+
 /** Public record of the latest captain ability trigger, used for visual feedback. */
 export interface CaptainAbilityEvent {
   readonly id: number;
@@ -257,6 +296,8 @@ export interface SpecialBuild {
 
 export interface GameState {
   readonly board: GameBoard;
+  /** Absent means 'classic'. The tide is not stored: `turnSequence` decides it. */
+  readonly ruleset?: Ruleset;
   readonly players: readonly PlayerState[];
   readonly activePlayerIndex: number;
   readonly phase: GamePhase;
@@ -268,6 +309,8 @@ export interface GameState {
   readonly totalRolls: number;
   readonly lastRoll: DiceRoll | null;
   readonly roads: Readonly<Record<string, string>>;
+  /** «Rutas y Corsarios»: edgeId -> owner. An edge holds either a road or a ship. */
+  readonly ships?: Readonly<Record<string, string>>;
   readonly buildings: Readonly<Record<string, Building>>;
   readonly pendingStealVictimIds: readonly string[];
   /**
@@ -275,7 +318,10 @@ export interface GameState {
    * The corsair cannot move until this map is empty. Optional for backwards compatibility.
    */
   readonly pendingDiscards?: Readonly<Record<string, number>>;
+  /** Resources still to choose from the Islotes de Obsidiana (playerId -> amount). */
+  readonly pendingIsletChoices?: Readonly<Record<string, number>>;
   readonly lastSteal?: StealEvent | null;
+  readonly lastGift?: GiftEvent | null;
   readonly lastCaptainAbility?: CaptainAbilityEvent | null;
   readonly lastDiscovery?: DiscoveryEvent | null;
   /** Exposed only to El Vigía during targeted robbery, masked otherwise. */
@@ -292,7 +338,10 @@ export interface GameState {
   readonly longestRoadLength: number;
   readonly largestArmyOwnerId: string | null;
   readonly largestArmySize: number;
+  /** In «Alianzas», whoever was on turn when the team got there. */
   readonly winnerId: string | null;
+  readonly winnerTeamId?: TeamId | null;
+  /** In «Alianzas», the points that a team needs between all its members. */
   readonly victoryTarget: number;
   readonly logs: readonly TurnLogEntry[];
   readonly nextLogId: number;

@@ -2,18 +2,20 @@ import {
   canAfford,
   getEffectiveCityCost,
   getLegalCityVertices,
+  getLegalShipEdges,
   getPlayerTradeRatios,
+  getRoadCost,
+  getShipCost,
   MANEUVER_COST,
-  ROAD_COST,
   SETTLEMENT_COST,
 } from '../../core/gameEngine.ts';
-import type { ResourceCost } from '../../core/gameEngine.ts';
+import type { ResourceCost, TradeRatio } from '../../core/gameEngine.ts';
 import type { GameState, PlayerState, ResourceType } from '../../core/types.ts';
 
 export interface QuickTrade {
   readonly give: ResourceType;
   readonly receive: ResourceType;
-  readonly ratio: 2 | 3 | 4;
+  readonly ratio: TradeRatio;
   readonly goalLabel: string;
 }
 
@@ -21,8 +23,8 @@ const ORDER: readonly ResourceType[] = ['wood', 'brick', 'sheep', 'wheat', 'ore'
 
 /**
  * One-tap bank/port trades: for each build the player is exactly one card away
- * from, offer to pay the cheapest surplus at the best ratio (2:1 port, 3:1 port
- * or captain, 4:1 bank) without eating into that same goal.
+ * from, offer to pay the cheapest surplus at the best ratio without eating into that
+ * same goal.
  */
 export function getQuickTrades(state: GameState, player: PlayerState, limit = 3): QuickTrade[] {
   const ratios = getPlayerTradeRatios(state, player.id);
@@ -32,7 +34,8 @@ export function getQuickTrades(state: GameState, player: PlayerState, limit = 3)
     ...(getLegalCityVertices(state, false).length > 0
       ? [{ label: 'Ciudadela', cost: getEffectiveCityCost(player) }]
       : []),
-    { label: 'Ruta', cost: ROAD_COST },
+    { label: 'Ruta', cost: getRoadCost(state, player.id) },
+    ...(getLegalShipEdges(state, false).length > 0 ? [{ label: 'Navío', cost: getShipCost(state, player.id) }] : []),
     { label: 'Maniobra', cost: MANEUVER_COST },
   ];
 
@@ -59,7 +62,7 @@ export function getQuickTrades(state: GameState, player: PlayerState, limit = 3)
 
 export interface Dock {
   readonly id: string;
-  /** Best rate the player gets here, captain included. */
+  /** Best rate the player gets here, with captain, enclaves and tide. */
   readonly ratio: number;
   /** null for a dock that takes any resource. */
   readonly resource: ResourceType | null;
@@ -81,7 +84,7 @@ export function getDocks(state: GameState, player: PlayerState): Dock[] {
     const accepted = port.resource ? [port.resource] : ORDER.filter((res) => !ownDocks.has(res));
     docks.set(id, {
       id,
-      ratio: Math.min(port.ratio, ...accepted.map((res) => ratios[res])),
+      ratio: accepted.length > 0 ? Math.min(...accepted.map((res) => ratios[res])) : port.ratio,
       resource: port.resource,
       gives: accepted.filter((res) => player.resources[res] >= ratios[res]),
     });

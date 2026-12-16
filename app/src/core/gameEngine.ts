@@ -1,11 +1,41 @@
 import { CAPTAIN_ORDER, CAPTAINS } from './captains.ts';
 import type { CaptainId } from './captains.ts';
 import { GRAND_FLEET_MIN_PLAYERS, MAX_PLAYERS } from './gameOptions.ts';
-import { getHexYield } from './hexMath.ts';
+import {
+  getOuterIsleHexIds,
+  isLandEdge,
+  isLandVertex,
+  isSeaEdge,
+} from './hexMath.ts';
+import {
+  ENCLAVE_TYPES,
+  ENCLAVES,
+  getProductionYield,
+  getTideStatus,
+  hasEnclave,
+  hasObsidianRules,
+  isHexBlockedByRobber,
+  isHexFortified,
+  isTide,
+  isTimberSpared,
+  TIDE_TURNS,
+  TIDES,
+} from './obsidianRules.ts';
+import {
+  areAllies,
+  areTeamsEven,
+  getAllianceTarget,
+  getTeamMates,
+  seatTeamsAlternately,
+  TEAM_IDS,
+  TEAMS,
+} from './teams.ts';
 import { PLAYER_COLORS } from './types.ts';
 import type {
   Building,
   DiceRoll,
+  Edge,
+  EnclaveType,
   GameBoard,
   GamePhase,
   GameState,
@@ -16,6 +46,8 @@ import type {
   PlayerState,
   ResourceHand,
   ResourceType,
+  Ruleset,
+  TeamId,
   TerrainType,
   TradeOffer,
   TurnLogEntry,
@@ -31,11 +63,14 @@ export const LONGEST_ROAD_BONUS_VP = 2;
 export const LARGEST_ARMY_MIN_KNIGHTS = 3;
 export const LARGEST_ARMY_BONUS_VP = 2;
 export const MAX_ROADS_PER_PLAYER = 15;
+export const MAX_SHIPS_PER_PLAYER = 15;
 export const MAX_SETTLEMENTS_PER_PLAYER = 5;
 export const MAX_CITIES_PER_PLAYER = 4;
 export const DISCARD_HAND_LIMIT = 7;
 
 export const ROAD_COST: ResourceCost = { wood: 1, brick: 1 };
+/** «Rutas y Corsarios»: 1 Teca and 1 Cáñamo. */
+export const SHIP_COST: ResourceCost = { wood: 1, sheep: 1 };
 export const SETTLEMENT_COST: ResourceCost = {
   wood: 1,
   brick: 1,
@@ -177,9 +212,19 @@ export function getEffectiveCityCost(player: PlayerState): ResourceCost {
   return CITY_COST;
 }
 
+/** What a road costs a player right now: the tide or an Astillero may spare its Teca. */
+export function getRoadCost(state: GameState, playerId: string): ResourceCost {
+  return isTimberSpared(state, playerId) ? { brick: 1 } : ROAD_COST;
+}
+
+export function getShipCost(state: GameState, playerId: string): ResourceCost {
+  return isTimberSpared(state, playerId) ? { sheep: 1 } : SHIP_COST;
+}
+
 export function canAffordRoad(
   player: PlayerState,
   freeRoadsRemaining: number = 0,
+  roadCost: ResourceCost = ROAD_COST,
 ): boolean {
   if (freeRoadsRemaining > 0) {
     return true;
@@ -187,14 +232,19 @@ export function canAffordRoad(
   if (player.captainId === 'cartographer' && !player.captainRoadDiscountUsed) {
     return player.resources.wood >= 1 || player.resources.brick >= 1;
   }
-  return canAfford(player.resources, ROAD_COST);
+  return canAfford(player.resources, roadCost);
 }
 
+/** A road that already costs a single card keeps the ability, unless the stone is missing. */
 export function getCartographerWaivedOptions(
   player: PlayerState,
+  roadCost: ResourceCost = ROAD_COST,
 ): readonly ('wood' | 'brick')[] {
   if (player.captainId !== 'cartographer' || player.captainRoadDiscountUsed) {
     return [];
+  }
+  if (!roadCost.wood) {
+    return player.resources.brick === 0 && player.resources.wood >= 1 ? ['brick'] : [];
   }
   const options: ('wood' | 'brick')[] = [];
   if (player.resources.brick >= 1) options.push('wood');
@@ -261,24 +311,64 @@ export function getEffectiveVictoryPoints(player: PlayerState): number {
   return player.victoryPoints + getHiddenVictoryPoints(player);
 }
 
+/** Whoever adds up points with a player: the whole team in «Alianzas», or just the player. */
+function getSide(state: GameState, player: PlayerState): readonly PlayerState[] {
+  return player.teamId === undefined
+    ? [player]
+    : state.players.filter((p) => p.teamId === player.teamId);
+}
+
+/** Points that count towards the victory target, as everybody at the table can see them. */
+export function getPublicSidePoints(state: GameState, player: PlayerState): number {
+  return getSide(state, player).reduce((sum, p) => sum + p.victoryPoints, 0);
+}
+
+/** Whether a player won the match, alone or with their team. */
+export function isMatchWinner(state: GameState, playerId: string): boolean {
+  return (
+    state.winnerId !== null &&
+    (state.winnerId === playerId || areAllies(state, state.winnerId, playerId))
+  );
+}
+
+export interface TeamStanding {
+  readonly teamId: TeamId;
+  /** Public points of all its members. */
+  readonly points: number;
+  /** In turn order. */
+  readonly players: readonly PlayerState[];
+}
+
+/** Both teams of «Alianzas»; empty in any other match. */
+export function getTeamStandings(state: GameState): TeamStanding[] {
+  return TEAM_IDS.flatMap((teamId) => {
+    const players = state.players.filter((p) => p.teamId === teamId);
+    return players.length > 0
+      ? [{ teamId, players, points: getPublicSidePoints(state, players[0]) }]
+      : [];
+  });
+}
+
 export interface PlayerPieceCounts {
   readonly roads: number;
+  readonly ships: number;
   readonly settlements: number;
   readonly cities: number;
   readonly roadsLeft: number;
+  readonly shipsLeft: number;
   readonly settlementsLeft: number;
   readonly citiesLeft: number;
 }
 
-/** Pieces on the board and remaining in the player's supply (15 roads, 5 ports, 4 citadels). */
+/** Pieces on the board and remaining in the player's supply (15 roads, 15 ships, 5 ports, 4 citadels). */
 export function getPlayerPieceCounts(
   state: GameState,
   playerId: string,
 ): PlayerPieceCounts {
-  let roads = 0;
-  for (const ownerId of Object.values(state.roads)) {
-    if (ownerId === playerId) roads++;
-  }
+  const countOwned = (pieces: Readonly<Record<string, string>>) =>
+    Object.values(pieces).filter((ownerId) => ownerId === playerId).length;
+  const roads = countOwned(state.roads);
+  const ships = countOwned(getShips(state));
   let settlements = 0;
   let cities = 0;
   for (const building of Object.values(state.buildings)) {
@@ -288,8 +378,10 @@ export function getPlayerPieceCounts(
   }
   return {
     roads,
+    ships,
     settlements,
     cities,
+    shipsLeft: Math.max(0, MAX_SHIPS_PER_PLAYER - ships),
     roadsLeft: Math.max(0, MAX_ROADS_PER_PLAYER - roads),
     settlementsLeft: Math.max(0, MAX_SETTLEMENTS_PER_PLAYER - settlements),
     citiesLeft: Math.max(0, MAX_CITIES_PER_PLAYER - cities),
@@ -331,7 +423,7 @@ export function getVictoryPointBreakdown(
 
 export interface PlayerGameSummary {
   readonly playerId: string;
-  /** Competition ranking: tied navigators share the same place (1, 2, 2, 4). */
+  /** Competition ranking: tied navigators share the same place (1, 2, 2, 4). Allies share theirs. */
   readonly place: number;
   readonly points: VictoryPointBreakdown;
   readonly turnsPlayed: number;
@@ -347,7 +439,7 @@ export interface GameSummary {
   readonly robberSteals: number;
   /** Deals closed at the table; a trade between two navigators counts once. */
   readonly tradesClosed: number;
-  /** Winner first, then by victory points. */
+  /** Winner first, with their team if any, then by victory points. */
   readonly ranking: readonly PlayerGameSummary[];
 }
 
@@ -363,7 +455,7 @@ export function getGameSummary(state: GameState): GameSummary {
     robberSteals: player.stats.robberSteals,
   }));
 
-  const isWinner = (id: string) => id === state.winnerId;
+  const isWinner = (id: string) => isMatchWinner(state, id);
   const sorted = [...entries].sort(
     (a, b) =>
       Number(isWinner(b.playerId)) - Number(isWinner(a.playerId)) ||
@@ -375,7 +467,10 @@ export function getGameSummary(state: GameState): GameSummary {
       ? 1
       : 1 +
         sorted.filter(
-          (other) => isWinner(other.playerId) || other.points.total > entry.points.total,
+          (other) =>
+            isWinner(other.playerId) ||
+            (other.points.total > entry.points.total &&
+              !areAllies(state, other.playerId, entry.playerId)),
         ).length,
   }));
 
@@ -400,9 +495,21 @@ export function getLongestRoadLengths(state: GameState): Record<string, number> 
       state.roads,
       state.buildings,
       player.id,
+      getShips(state),
+      getTeamMates(state, player.id),
     );
   }
   return lengths;
+}
+
+/** Ships by edge; empty outside «Rutas y Corsarios». */
+export function getShips(state: GameState): Readonly<Record<string, string>> {
+  return state.ships ?? {};
+}
+
+/** Resources that each player still has to choose from the Islotes de Obsidiana. */
+export function getPendingIsletChoices(state: GameState): Readonly<Record<string, number>> {
+  return state.pendingIsletChoices ?? {};
 }
 
 export function getPendingDiscards(state: GameState): Readonly<Record<string, number>> {
@@ -463,7 +570,7 @@ function checkDistanceRule(
     return false;
   }
   const vertex = board.verticesById[vertexId];
-  if (!vertex) {
+  if (!vertex || (board.isArchipelago && !isLandVertex(board, vertex))) {
     return false;
   }
   return vertex.adjacentVertexIds.every((adjId) => !buildings[adjId]);
@@ -482,43 +589,107 @@ function isVertexConnectedToPlayerRoad(
   return vertex.adjacentEdgeIds.some((edgeId) => roads[edgeId] === playerId);
 }
 
+/** A port can be founded at the end of a road or where a ship lands. */
+function isVertexOnPlayerRoutes(state: GameState, vertexId: string, playerId: string): boolean {
+  return (
+    isVertexConnectedToPlayerRoad(state.board, state.roads, vertexId, playerId) ||
+    isVertexConnectedToPlayerRoad(state.board, getShips(state), vertexId, playerId)
+  );
+}
+
+/**
+ * Whether an edge continues a line of `pieces` (either roads or ships) or leaves a building.
+ * Roads and ships only join at a building of their owner. The building of an ally neither
+ * joins nor cuts anything.
+ */
 function isEdgeConnectedToPlayerNetwork(
   board: GameBoard,
-  roads: Readonly<Record<string, string>>,
+  pieces: Readonly<Record<string, string>>,
   buildings: Readonly<Record<string, Building>>,
-  edgeId: string,
+  edge: Edge,
   playerId: string,
+  allyIds: readonly string[],
 ): boolean {
-  if (roads[edgeId]) {
-    return false;
-  }
-  const edge = board.edgesById[edgeId];
-  if (!edge) {
-    return false;
-  }
-
   return edge.vertexIds.some((vertexId) => {
     const building = buildings[vertexId];
-    if (building) {
+    if (building && !allyIds.includes(building.ownerId)) {
       return building.ownerId === playerId;
     }
-    return isVertexConnectedToPlayerRoad(board, roads, vertexId, playerId);
+    return isVertexConnectedToPlayerRoad(board, pieces, vertexId, playerId);
   });
+}
+
+function canPlaceRoad(state: GameState, edgeId: string, playerId: string): boolean {
+  const { board, roads, buildings } = state;
+  const edge = board.edgesById[edgeId];
+  return (
+    edge !== undefined &&
+    !roads[edgeId] &&
+    !getShips(state)[edgeId] &&
+    (!board.isArchipelago || isLandEdge(board, edge)) &&
+    isEdgeConnectedToPlayerNetwork(
+      board,
+      roads,
+      buildings,
+      edge,
+      playerId,
+      getTeamMates(state, playerId),
+    )
+  );
+}
+
+/** The Buque Corsario closes every edge of the water it holds. */
+export function isEdgeBlockedByPirate(
+  state: Pick<GameState, 'board' | 'buildings'>,
+  edgeId: string,
+): boolean {
+  const { pirateHexId, hexesById } = state.board;
+  return (
+    pirateHexId !== undefined &&
+    hexesById[pirateHexId].edgeIds.includes(edgeId) &&
+    !isHexFortified(state, pirateHexId)
+  );
+}
+
+function canPlaceShip(state: GameState, edgeId: string, playerId: string): boolean {
+  const { board, roads, buildings } = state;
+  const edge = board.edgesById[edgeId];
+  const ships = getShips(state);
+  return (
+    board.isArchipelago === true &&
+    edge !== undefined &&
+    !roads[edgeId] &&
+    !ships[edgeId] &&
+    isSeaEdge(board, edge) &&
+    !isEdgeBlockedByPirate(state, edgeId) &&
+    isEdgeConnectedToPlayerNetwork(
+      board,
+      ships,
+      buildings,
+      edge,
+      playerId,
+      getTeamMates(state, playerId),
+    )
+  );
 }
 
 /**
  * Computes the longest continuous road (edge-simple trail) for a player via DFS.
  * Supports branches, cycles, and breaks when an opponent has a building on an intermediate vertex.
+ * Ships count as well, but a trail only passes from road to ship through a building of the player.
+ * The buildings of `allyIds` let the trail through.
  */
 export function computePlayerLongestRoad(
   board: GameBoard,
   roads: Readonly<Record<string, string>>,
   buildings: Readonly<Record<string, Building>>,
   playerId: string,
+  ships: Readonly<Record<string, string>> = {},
+  allyIds: readonly string[] = [],
 ): number {
   const vertexEdges = new Map<string, string[]>();
 
-  for (const [edgeId, ownerId] of Object.entries(roads)) {
+  for (const [edgeId, ownerId] of [...Object.entries(roads), ...Object.entries(ships)]) {
     if (ownerId !== playerId) {
       continue;
     }
@@ -542,15 +713,21 @@ export function computePlayerLongestRoad(
 
   const usedEdges = new Set<string>();
 
-  function dfs(currentVertexId: string): number {
+  function dfs(currentVertexId: string, arrivalEdgeId?: string): number {
     const incident = vertexEdges.get(currentVertexId);
     if (!incident) {
       return 0;
     }
+    const arrivedByShip = arrivalEdgeId !== undefined && ships[arrivalEdgeId] !== undefined;
+    const canSwitch =
+      arrivalEdgeId === undefined || buildings[currentVertexId]?.ownerId === playerId;
 
     let best = 0;
     for (const edgeId of incident) {
       if (usedEdges.has(edgeId)) {
+        continue;
+      }
+      if (!canSwitch && (ships[edgeId] !== undefined) !== arrivedByShip) {
         continue;
       }
       const edge = board.edgesById[edgeId];
@@ -562,11 +739,11 @@ export function computePlayerLongestRoad(
 
       usedEdges.add(edgeId);
       const blocker = buildings[nextVertexId];
-      if (blocker && blocker.ownerId !== playerId) {
+      if (blocker && blocker.ownerId !== playerId && !allyIds.includes(blocker.ownerId)) {
         // Reaches opponent building: this segment counts, but cannot pass through nextVertexId.
         best = Math.max(best, 1);
       } else {
-        best = Math.max(best, 1 + dfs(nextVertexId));
+        best = Math.max(best, 1 + dfs(nextVertexId, edgeId));
       }
       usedEdges.delete(edgeId);
     }
@@ -581,13 +758,7 @@ export function computePlayerLongestRoad(
 }
 
 function updateLongestRoadAward(state: GameState): GameState {
-  const lengthsByPlayer = new Map<string, number>();
-  for (const player of state.players) {
-    lengthsByPlayer.set(
-      player.id,
-      computePlayerLongestRoad(state.board, state.roads, state.buildings, player.id),
-    );
-  }
+  const lengthsByPlayer = new Map(Object.entries(getLongestRoadLengths(state)));
 
   const currentOwnerId = state.longestRoadOwnerId;
   const currentOwnerLength = currentOwnerId
@@ -738,7 +909,11 @@ function updateLargestArmyAward(state: GameState): GameState {
 }
 
 function describeHex(hex: HexTile): string {
-  const label = hex.isSea ? 'aguas abiertas' : TERRAIN_LABELS[hex.terrain];
+  const label = hex.isSea
+    ? 'aguas abiertas'
+    : hex.isObsidianIslet
+      ? 'Islote de Obsidiana'
+      : TERRAIN_LABELS[hex.terrain];
   return hex.numberToken ? `${label} (${hex.numberToken})` : label;
 }
 
@@ -814,7 +989,7 @@ function applyVictoryCheck(state: GameState): GameState {
     return state;
   }
   const active = getActivePlayer(state);
-  const totalVp = getEffectiveVictoryPoints(active);
+  const totalVp = getSide(state, active).reduce((sum, p) => sum + getEffectiveVictoryPoints(p), 0);
   if (totalVp < state.victoryTarget) {
     return state;
   }
@@ -837,7 +1012,9 @@ function applyVictoryCheck(state: GameState): GameState {
   const logUpdate = appendLog(
     state,
     winner,
-    `¡${winner.name} alcanza ${winner.victoryPoints} PV y gana la partida!`,
+    winner.teamId
+      ? `¡El ${TEAMS[winner.teamId].name} suma ${totalVp} PV y gana la partida!`
+      : `¡${winner.name} alcanza ${winner.victoryPoints} PV y gana la partida!`,
     'GAME_OVER',
   );
   return {
@@ -845,31 +1022,54 @@ function applyVictoryCheck(state: GameState): GameState {
     players: revealedPlayers,
     phase: 'GAME_OVER',
     winnerId: winner.id,
+    ...(winner.teamId ? { winnerTeamId: winner.teamId } : {}),
     freeRoadsRemaining: 0,
     activeTradeOffer: null,
     ...logUpdate,
   };
 }
 
+/** Turn order and target of a match; teams alternate and bring a target of their own. */
+function seatPlayers(
+  configs: readonly PlayerConfig[],
+  victoryTarget: number,
+): { readonly seats: readonly PlayerConfig[]; readonly target: number } {
+  if (configs.every((cfg) => cfg.teamId === undefined)) {
+    return { seats: configs, target: victoryTarget };
+  }
+  const target = getAllianceTarget(configs.length);
+  if (target === null) {
+    throw new Error('«Alianzas» requiere 4 o 6 navegantes.');
+  }
+  if (!areTeamsEven(configs)) {
+    throw new Error('En «Alianzas» los dos equipos deben tener el mismo número de navegantes.');
+  }
+  return { seats: seatTeamsAlternately(configs), target };
+}
+
 /**
  * Creates a fresh local or multiplayer game state for 2 to 6 players starting in SETUP_ROUND_1.
+ * Players with a `teamId` play «Alianzas»: their number sets the target, not `victoryTarget`.
  */
 export function createGameState(
   board: GameBoard,
   playerConfigs: readonly PlayerConfig[],
   victoryTarget: number = VICTORY_POINTS_TARGET,
   rng: () => number = Math.random,
+  ruleset: Ruleset = 'classic',
 ): GameState {
   if (playerConfigs.length < 2 || playerConfigs.length > MAX_PLAYERS) {
     throw new Error(`La partida requiere entre 2 y ${MAX_PLAYERS} jugadores.`);
   }
 
-  const players: PlayerState[] = playerConfigs.map((cfg, index) => ({
+  const { seats, target } = seatPlayers(playerConfigs, victoryTarget);
+  const players: PlayerState[] = seats.map((cfg, index) => ({
     id: cfg.id ?? `p${index + 1}`,
     name: cfg.name.trim() || `Jugador ${index + 1}`,
     color: cfg.color,
     isBot: cfg.isBot ?? false,
     ...(cfg.isBot ? { botLevel: cfg.botLevel ?? 'navigator' } : {}),
+    ...(cfg.teamId ? { teamId: cfg.teamId } : {}),
     captainId: cfg.captainId ?? CAPTAIN_ORDER[index % CAPTAIN_ORDER.length],
     captainRoadDiscountUsed: false,
     captainCityDiscountUsed: false,
@@ -896,6 +1096,7 @@ export function createGameState(
   const firstPlayer = players[0];
   return {
     board,
+    ...(ruleset === 'obsidian' ? { ruleset } : {}),
     players,
     activePlayerIndex: 0,
     phase: 'SETUP_ROUND_1',
@@ -906,9 +1107,11 @@ export function createGameState(
     totalRolls: 0,
     lastRoll: null,
     roads: {},
+    ships: {},
     buildings: {},
     pendingStealVictimIds: [],
     pendingDiscards: {},
+    pendingIsletChoices: {},
     lastSteal: null,
     lastCaptainAbility: null,
     lastDiscovery: null,
@@ -927,7 +1130,7 @@ export function createGameState(
     largestArmyOwnerId: null,
     largestArmySize: 0,
     winnerId: null,
-    victoryTarget,
+    victoryTarget: target,
     logs: [
       {
         id: 1,
@@ -943,21 +1146,20 @@ export function createGameState(
   };
 }
 
-export function getPlayerTradeRatio(
+/** Cards of one kind that the bank takes for another. 5 only happens during a blockade. */
+export type TradeRatio = 2 | 3 | 4 | 5;
+
+/** What a trade costs before the enclaves and the tide, with or without the docks of La Armadora. */
+function getBaseTradeRatio(
   state: GameState,
   playerId: string,
   resource: ResourceType,
+  hasDockDeal: boolean,
 ): 2 | 3 | 4 {
   const player = state.players.find((p) => p.id === playerId);
-  let bestRatio: 2 | 3 | 4 =
-    player?.captainId === 'merchant' ? 3 : BANK_TRADE_RATIO;
-  const hasDockDeal =
-    player?.captainId === 'shipowner' && player.captainUsedOnTurn !== state.turnSequence;
+  let bestRatio: 2 | 3 | 4 = player?.captainId === 'merchant' ? 3 : BANK_TRADE_RATIO;
   for (const port of state.board.ports) {
-    const hasAccess = port.vertexIds.some(
-      (vId) => state.buildings[vId]?.ownerId === playerId,
-    );
-    if (!hasAccess) {
+    if (!port.vertexIds.some((vId) => state.buildings[vId]?.ownerId === playerId)) {
       continue;
     }
     if (hasDockDeal || (port.ratio === 2 && port.resource === resource)) {
@@ -970,10 +1172,47 @@ export function getPlayerTradeRatio(
   return bestRatio;
 }
 
+/** A Lonja takes one card off, never below 2:1, and shrugs off the blockade that adds one. */
+function adjustTradeRatio(state: GameState, playerId: string, base: 2 | 3 | 4): TradeRatio {
+  if (hasEnclave(state, playerId, 'market')) {
+    return base === 4 ? 3 : 2;
+  }
+  return isTide(state, 'blockade') ? ((base + 1) as TradeRatio) : base;
+}
+
+interface TradeTerms {
+  readonly ratio: TradeRatio;
+  readonly base: 2 | 3 | 4;
+  /** Whether the trade spends the ability of La Armadora: only when it gets her a better rate. */
+  readonly usesDockDeal: boolean;
+}
+
+function getTradeTerms(state: GameState, playerId: string, resource: ResourceType): TradeTerms {
+  const player = state.players.find((p) => p.id === playerId);
+  const base = getBaseTradeRatio(state, playerId, resource, false);
+  const ratio = adjustTradeRatio(state, playerId, base);
+  if (player?.captainId === 'shipowner' && player.captainUsedOnTurn !== state.turnSequence) {
+    const dealBase = getBaseTradeRatio(state, playerId, resource, true);
+    const dealRatio = adjustTradeRatio(state, playerId, dealBase);
+    if (dealRatio < ratio) {
+      return { ratio: dealRatio, base: dealBase, usesDockDeal: true };
+    }
+  }
+  return { ratio, base, usesDockDeal: false };
+}
+
+export function getPlayerTradeRatio(
+  state: GameState,
+  playerId: string,
+  resource: ResourceType,
+): TradeRatio {
+  return getTradeTerms(state, playerId, resource).ratio;
+}
+
 export function getPlayerTradeRatios(
   state: GameState,
   playerId: string,
-): Record<ResourceType, 2 | 3 | 4> {
+): Record<ResourceType, TradeRatio> {
   return {
     wood: getPlayerTradeRatio(state, playerId, 'wood'),
     brick: getPlayerTradeRatio(state, playerId, 'brick'),
@@ -990,8 +1229,13 @@ export function getLegalSetupSettlementVertices(state: GameState): string[] {
   ) {
     return [];
   }
+  const outerHexIds = getOuterIsleHexIds(state.board);
   return state.board.vertices
-    .filter((vertex) => checkDistanceRule(state.board, state.buildings, vertex.id))
+    .filter(
+      (vertex) =>
+        checkDistanceRule(state.board, state.buildings, vertex.id) &&
+        !vertex.adjacentHexIds.some((id) => outerHexIds.has(id)),
+    )
     .map((vertex) => vertex.id);
 }
 
@@ -1007,7 +1251,8 @@ export function getLegalSetupRoadEdges(state: GameState): string[] {
   if (!vertex) {
     return [];
   }
-  return vertex.adjacentEdgeIds.filter((edgeId) => !state.roads[edgeId]);
+  const active = getActivePlayer(state);
+  return vertex.adjacentEdgeIds.filter((edgeId) => canPlaceRoad(state, edgeId, active.id));
 }
 
 export function getLegalRoadEdges(
@@ -1020,7 +1265,7 @@ export function getLegalRoadEdges(
   const active = getActivePlayer(state);
   if (
     checkAffordability &&
-    !canAffordRoad(active, state.freeRoadsRemaining)
+    !canAffordRoad(active, state.freeRoadsRemaining, getRoadCost(state, active.id))
   ) {
     return [];
   }
@@ -1028,15 +1273,31 @@ export function getLegalRoadEdges(
     return [];
   }
   return state.board.edges
-    .filter((edge) =>
-      isEdgeConnectedToPlayerNetwork(
-        state.board,
-        state.roads,
-        state.buildings,
-        edge.id,
-        active.id,
-      ),
-    )
+    .filter((edge) => canPlaceRoad(state, edge.id, active.id))
+    .map((edge) => edge.id);
+}
+
+/** Water edges where the active player can launch a ship. Empty outside «Rutas y Corsarios». */
+export function getLegalShipEdges(
+  state: GameState,
+  checkAffordability: boolean = true,
+): string[] {
+  if (!state.board.isArchipelago || !isBuildPhase(state.phase)) {
+    return [];
+  }
+  const active = getActivePlayer(state);
+  if (
+    checkAffordability &&
+    state.freeRoadsRemaining === 0 &&
+    !canAfford(active.resources, getShipCost(state, active.id))
+  ) {
+    return [];
+  }
+  if (getPlayerPieceCounts(state, active.id).shipsLeft === 0) {
+    return [];
+  }
+  return state.board.edges
+    .filter((edge) => canPlaceShip(state, edge.id, active.id))
     .map((edge) => edge.id);
 }
 
@@ -1058,7 +1319,7 @@ export function getLegalSettlementVertices(
     .filter(
       (vertex) =>
         checkDistanceRule(state.board, state.buildings, vertex.id) &&
-        isVertexConnectedToPlayerRoad(state.board, state.roads, vertex.id, active.id),
+        isVertexOnPlayerRoutes(state, vertex.id, active.id),
     )
     .map((vertex) => vertex.id);
 }
@@ -1086,25 +1347,48 @@ export function getLegalCityVertices(
     .map(([vertexId]) => vertexId);
 }
 
+function canMoveCorsair(state: GameState): boolean {
+  return (
+    state.phase === 'MOVE_ROBBER' &&
+    state.pendingStealVictimIds.length === 0 &&
+    !hasPendingDiscards(state)
+  );
+}
+
 export function getLegalRobberHexIds(state: GameState): string[] {
-  if (
-    state.phase !== 'MOVE_ROBBER' ||
-    state.pendingStealVictimIds.length > 0 ||
-    hasPendingDiscards(state)
-  ) {
+  if (!canMoveCorsair(state)) {
     return [];
   }
-  return state.board.hexes
-    .filter((hex) => hex.id !== state.board.robberHexId && !hex.isHidden)
+  const { board } = state;
+  const reachable = board.hexes
+    .filter(
+      (hex) =>
+        hex.id !== board.robberHexId && !hex.isHidden && !(board.isArchipelago && hex.isSea),
+    )
+    .map((hex) => hex.id);
+  const open = reachable.filter((hexId) => !isHexFortified(state, hexId));
+  // Were every tile sheltered, it would still have to go somewhere, and do no harm there
+  return open.length > 0 ? open : reachable;
+}
+
+/** Where the Buque Corsario can sail instead of moving the corsair on land. */
+export function getLegalPirateHexIds(state: GameState): string[] {
+  const { board } = state;
+  if (!board.isArchipelago || !canMoveCorsair(state)) {
+    return [];
+  }
+  return board.hexes
+    .filter((hex) => hex.isSea && hex.id !== board.pirateHexId && !isHexFortified(state, hex.id))
     .map((hex) => hex.id);
 }
 
+/** Rivals with cards and a building on that tile. Nobody robs an ally. */
 export function getRobberStealVictims(
   state: GameState,
   hexId: string,
 ): string[] {
   const hex = state.board.hexesById[hexId];
-  if (!hex) {
+  if (!hex || isHexFortified(state, hexId)) {
     return [];
   }
   const active = getActivePlayer(state);
@@ -1112,7 +1396,11 @@ export function getRobberStealVictims(
 
   for (const vertexId of hex.vertexIds) {
     const building = state.buildings[vertexId];
-    if (!building || building.ownerId === active.id) {
+    if (
+      !building ||
+      building.ownerId === active.id ||
+      areAllies(state, active.id, building.ownerId)
+    ) {
       continue;
     }
     const rival = state.players.find((p) => p.id === building.ownerId);
@@ -1122,6 +1410,27 @@ export function getRobberStealVictims(
   }
 
   return Array.from(victimIds);
+}
+
+/** Rivals with cards and a ship on the edges of that water. */
+export function getPirateStealVictims(state: GameState, hexId: string): string[] {
+  if (isHexFortified(state, hexId)) {
+    return [];
+  }
+  const active = getActivePlayer(state);
+  const ships = getShips(state);
+  const ownerIds = new Set(
+    (state.board.hexesById[hexId]?.edgeIds ?? []).flatMap((edgeId) => ships[edgeId] ?? []),
+  );
+  return state.players
+    .filter(
+      (p) =>
+        p.id !== active.id &&
+        !areAllies(state, active.id, p.id) &&
+        ownerIds.has(p.id) &&
+        getTotalResourceCards(p.resources) > 0,
+    )
+    .map((p) => p.id);
 }
 
 export function getTradeableBankResources(
@@ -1167,6 +1476,9 @@ export function placeSetupSettlement(
   }
   if (!checkDistanceRule(state.board, state.buildings, vertexId)) {
     throw new Error('Vértice inválido: debe estar libre y respetar la distancia mínima.');
+  }
+  if (!getLegalSetupSettlementVertices(state).includes(vertexId)) {
+    throw new Error('A las islas exteriores solo se llega en navío: funda en una isla principal.');
   }
 
   const active = getActivePlayer(state);
@@ -1339,8 +1651,8 @@ export function rollDice(
       state,
       active,
       discardNames.length > 0
-        ? `Tiró 7 (${die1} + ${die2}). Deben descartar: ${discardNames.join(', ')}. Luego se mueve el corsario.`
-        : `Tiró 7 (${die1} + ${die2}). Debe mover el corsario.`,
+        ? `Tiró 7 (${die1} + ${die2}). Deben descartar: ${discardNames.join(', ')}. Luego se mueve ${getCorsairLabel(state)}.`
+        : `Tiró 7 (${die1} + ${die2}). Debe mover ${getCorsairLabel(state)}.`,
       'MOVE_ROBBER',
     );
     return {
@@ -1358,17 +1670,25 @@ export function rollDice(
   const producingHexes = state.board.hexes.filter(
     (hex) =>
       hex.numberToken === total &&
-      hex.id !== state.board.robberHexId &&
+      !isHexBlockedByRobber(state, hex.id) &&
       !hex.isHidden &&
-      hex.terrain !== 'desert',
+      (hex.terrain !== 'desert' || hex.isObsidianIslet),
   );
   const producingHexIds = producingHexes.map((hex) => hex.id);
 
   let nextPlayers = [...state.players];
   const gainsSummary = new Map<string, number>();
+  const pendingIsletChoices: Record<string, number> = {};
 
   for (const hex of producingHexes) {
     if (hex.terrain === 'desert') {
+      for (const vertexId of hex.vertexIds) {
+        const building = state.buildings[vertexId];
+        if (building) {
+          pendingIsletChoices[building.ownerId] =
+            (pendingIsletChoices[building.ownerId] ?? 0) + getProductionYield(state, hex, building);
+        }
+      }
       continue;
     }
     const resource = hex.terrain;
@@ -1377,7 +1697,7 @@ export function rollDice(
       if (!building) {
         continue;
       }
-      const amount = getHexYield(hex, building.type);
+      const amount = getProductionYield(state, hex, building);
       nextPlayers = updatePlayer(nextPlayers, building.ownerId, (player) => ({
         ...player,
         resources: addResource(player.resources, resource, amount),
@@ -1395,7 +1715,7 @@ export function rollDice(
 
   // Tide tokens: +1 tide token to every player who collected 0 resources on this non-7 roll
   nextPlayers = nextPlayers.map((player) => {
-    const gained = gainsSummary.get(player.id) ?? 0;
+    const gained = (gainsSummary.get(player.id) ?? 0) + (pendingIsletChoices[player.id] ?? 0);
     return gained === 0
       ? { ...player, tideTokens: player.tideTokens + 1 }
       : player;
@@ -1411,26 +1731,72 @@ export function rollDice(
 
   const terrainSummary =
     producingHexes.length > 0
-      ? producingHexes.map((h) => TERRAIN_LABELS[h.terrain]).join(', ')
+      ? producingHexes
+          .map((h) => (h.isObsidianIslet ? 'Islote de Obsidiana' : TERRAIN_LABELS[h.terrain]))
+          .join(', ')
       : 'sin producción';
   const totalCardsDelivered = Array.from(gainsSummary.values()).reduce(
     (sum, val) => sum + val,
     0,
   );
-  const message =
+  const chooserNames = state.players
+    .filter((p) => pendingIsletChoices[p.id] !== undefined)
+    .map((p) => `${p.name} (${pendingIsletChoices[p.id]})`);
+  const nextPhase: GamePhase = chooserNames.length > 0 ? 'CHOOSE_RESOURCE' : 'MAIN_ACTION';
+  const summary =
     totalCardsDelivered > 0
       ? `Tiró ${total} (${die1} + ${die2}) en ${terrainSummary}. Se repartieron ${totalCardsDelivered} carta(s).`
       : `Tiró ${total} (${die1} + ${die2}) (${terrainSummary}).`;
 
-  const logUpdate = appendLog(state, active, message, 'MAIN_ACTION');
+  const message =
+    chooserNames.length > 0 ? `${summary} Eligen recurso: ${chooserNames.join(', ')}.` : summary;
+
+  const logUpdate = appendLog(state, active, message, nextPhase);
 
   return {
     ...state,
     players: nextPlayers,
-    phase: 'MAIN_ACTION',
+    phase: nextPhase,
+    pendingIsletChoices,
     totalRolls: rollId,
     lastRoll: roll,
     ...logUpdate,
+  };
+}
+
+/**
+ * Takes one resource of choice from an Islote de Obsidiana. Any player listed in
+ * pendingIsletChoices may act, not only the active one; the turn goes on after the last one.
+ */
+export function chooseIsletResource(
+  state: GameState,
+  playerId: string,
+  resource: ResourceType,
+): GameState {
+  if (state.phase !== 'CHOOSE_RESOURCE') {
+    throw new Error('Ahora no hay ningún Islote de Obsidiana que cobrar.');
+  }
+  const pending = getPendingIsletChoices(state);
+  const owed = pending[playerId];
+  const player = state.players.find((p) => p.id === playerId);
+  if (!player || owed === undefined) {
+    throw new Error('No tienes ningún recurso por elegir.');
+  }
+  if (!RESOURCE_TYPES.includes(resource)) {
+    throw new Error('Recurso no válido.');
+  }
+  const { [playerId]: _, ...others } = pending;
+  const nextPending = owed > 1 ? { ...others, [playerId]: owed - 1 } : others;
+  return {
+    ...state,
+    players: updatePlayer(state.players, playerId, (p) => ({
+      ...p,
+      resources: addResource(p.resources, resource, 1),
+      stats: { ...p.stats, resourcesCollected: p.stats.resourcesCollected + 1 },
+    })),
+    phase: Object.keys(nextPending).length > 0 ? 'CHOOSE_RESOURCE' : 'MAIN_ACTION',
+    pendingIsletChoices: nextPending,
+    ...appendLog(state, player, `Eligió 1 ${RESOURCE_LABELS[resource]} en su Islote de Obsidiana.`),
   };
 }
 
@@ -1499,7 +1865,7 @@ function executeSteal(
 ): GameState {
   const active = getActivePlayer(state);
   const victim = state.players.find((p) => p.id === victimId);
-  if (!victim || victim.id === active.id) {
+  if (!victim || victim.id === active.id || areAllies(state, active.id, victim.id)) {
     throw new Error('Víctima inválida para el robo.');
   }
 
@@ -1592,13 +1958,12 @@ function executeSteal(
   };
 }
 
-export function moveRobber(
-  state: GameState,
-  targetHexId: string,
-  victimId?: string,
-  rng: () => number = Math.random,
-  chosenResource?: ResourceType,
-): GameState {
+/** What a 7 or a Vigía moves. */
+function getCorsairLabel(state: GameState): string {
+  return state.board.isArchipelago ? 'el corsario o el Buque Corsario' : 'el corsario';
+}
+
+function assertCorsairCanMove(state: GameState): void {
   if (state.phase !== 'MOVE_ROBBER') {
     throw new Error('El corsario solo puede moverse en la fase MOVE_ROBBER.');
   }
@@ -1608,6 +1973,16 @@ export function moveRobber(
   if (state.pendingStealVictimIds.length > 0) {
     throw new Error('Primero elige a qué rival robar.');
   }
+}
+
+export function moveRobber(
+  state: GameState,
+  targetHexId: string,
+  victimId?: string,
+  rng: () => number = Math.random,
+  chosenResource?: ResourceType,
+): GameState {
+  assertCorsairCanMove(state);
   if (targetHexId === state.board.robberHexId) {
     throw new Error('Debes mover el corsario a un hexágono distinto al actual.');
   }
@@ -1618,27 +1993,79 @@ export function moveRobber(
   if (targetHex.isHidden) {
     throw new Error('El corsario no puede adentrarse en la niebla.');
   }
-
-  const active = getActivePlayer(state);
-  const nextBoard = moveRobberOnBoard(state.board, targetHexId);
-  const victims = getRobberStealVictims(state, targetHexId);
-
-  const movedLog = appendLog(
-    state,
-    active,
-    `Movió el corsario a ${describeHex(targetHex)}.`,
-  );
+  if (state.board.isArchipelago && targetHex.isSea) {
+    throw new Error('El corsario terrestre no navega: por el agua se mueve el Buque Corsario.');
+  }
+  if (!getLegalRobberHexIds(state).includes(targetHexId)) {
+    throw new Error('Una Fortaleza Costera protege esa loseta del corsario.');
+  }
 
   const movedState: GameState = {
     ...state,
-    board: nextBoard,
-    ...movedLog,
+    board: moveRobberOnBoard(state.board, targetHexId),
+    ...appendLog(
+      state,
+      getActivePlayer(state),
+      `Movió el corsario a ${describeHex(targetHex)}.`,
+    ),
   };
+  return resolveRaid(
+    movedState,
+    getRobberStealVictims(state, targetHexId),
+    victimId,
+    rng,
+    chosenResource,
+  );
+}
 
+/** The other answer to a 7 or a Vigía: closes a stretch of water and robs a ship beside it. */
+export function movePirate(
+  state: GameState,
+  targetHexId: string,
+  victimId?: string,
+  rng: () => number = Math.random,
+  chosenResource?: ResourceType,
+): GameState {
+  if (!state.board.isArchipelago) {
+    throw new Error('El Buque Corsario solo navega en «Rutas y Corsarios».');
+  }
+  assertCorsairCanMove(state);
+  if (targetHexId === state.board.pirateHexId) {
+    throw new Error('Debes mover el Buque Corsario a otras aguas.');
+  }
+  if (!state.board.hexesById[targetHexId]?.isSea) {
+    throw new Error('El Buque Corsario solo puede moverse por el agua.');
+  }
+  if (isHexFortified(state, targetHexId)) {
+    throw new Error('Una Fortaleza Costera protege esas aguas del Buque Corsario.');
+  }
+  const movedState: GameState = {
+    ...state,
+    board: { ...state.board, pirateHexId: targetHexId },
+    ...appendLog(state, getActivePlayer(state), 'Movió el Buque Corsario a otras aguas.'),
+  };
+  return resolveRaid(
+    movedState,
+    getPirateStealVictims(state, targetHexId),
+    victimId,
+    rng,
+    chosenResource,
+  );
+}
+
+/** Robs a victim of the corsair that has just moved, or waits for the choice of one. */
+function resolveRaid(
+  movedState: GameState,
+  victims: readonly string[],
+  victimId: string | undefined,
+  rng: () => number,
+  chosenResource: ResourceType | undefined,
+): GameState {
+  const active = getActivePlayer(movedState);
   if (victims.length === 0) {
     return {
       ...movedState,
-      phase: state.returnPhaseAfterRobber,
+      phase: movedState.returnPhaseAfterRobber,
       returnPhaseAfterRobber: 'MAIN_ACTION',
       pendingStealVictimIds: [],
     };
@@ -1648,7 +2075,7 @@ export function moveRobber(
   if (active.captainId === 'lookout') {
     if (victimId && chosenResource) {
       if (!victims.includes(victimId)) {
-        throw new Error('El rival elegido no tiene edificios con cartas en ese hexágono.');
+        throw new Error('El rival elegido no tiene cartas ni piezas en esa loseta.');
       }
       return executeSteal(movedState, victimId, rng, chosenResource);
     }
@@ -1664,7 +2091,7 @@ export function moveRobber(
 
   if (victimId) {
     if (!victims.includes(victimId)) {
-      throw new Error('El rival elegido no tiene edificios con cartas en ese hexágono.');
+      throw new Error('El rival elegido no tiene cartas ni piezas en esa loseta.');
     }
     return executeSteal(movedState, victimId, rng);
   }
@@ -1690,6 +2117,29 @@ export function stealFromVictim(
   return executeSteal(state, victimId, rng, chosenResource);
 }
 
+/** Cost of the next road and whether it spends the ability of La Cartógrafa. */
+function getRoadPayment(
+  state: GameState,
+  player: PlayerState,
+  waivedResource?: 'wood' | 'brick',
+): { readonly cost: ResourceCost; readonly usesCartographer: boolean } {
+  const cost = getRoadCost(state, player.id);
+  if (player.captainId !== 'cartographer' || player.captainRoadDiscountUsed) {
+    return { cost, usesCartographer: false };
+  }
+  const { wood, brick } = player.resources;
+  if (!cost.wood) {
+    const paysWithWood = brick === 0 || (waivedResource === 'brick' && wood > 0);
+    return paysWithWood
+      ? { cost: { wood: 1 }, usesCartographer: true }
+      : { cost, usesCartographer: false };
+  }
+  const waived =
+    waivedResource ??
+    (wood === 0 ? 'wood' : brick === 0 ? 'brick' : wood < brick ? 'wood' : 'brick');
+  return { cost: waived === 'wood' ? { brick: 1 } : { wood: 1 }, usesCartographer: true };
+}
+
 export function buildRoad(
   state: GameState,
   edgeId: string,
@@ -1703,46 +2153,23 @@ export function buildRoad(
     throw new Error(`Ya usaste tus ${MAX_ROADS_PER_PLAYER} rutas.`);
   }
   const isFree = state.freeRoadsRemaining > 0;
-  const usesCartographerDiscount =
-    !isFree &&
-    active.captainId === 'cartographer' &&
-    !active.captainRoadDiscountUsed;
-
-  let actualCost: ResourceCost = ROAD_COST;
-  if (usesCartographerDiscount) {
-    let waive: 'wood' | 'brick';
-    if (waivedResource) {
-      waive = waivedResource;
-    } else if (active.resources.wood === 0) {
-      waive = 'wood';
-    } else if (active.resources.brick === 0) {
-      waive = 'brick';
-    } else {
-      waive = active.resources.wood < active.resources.brick ? 'wood' : 'brick';
-    }
-    actualCost = waive === 'wood' ? { brick: 1 } : { wood: 1 };
-    if (!canAfford(active.resources, actualCost)) {
-      throw new Error('Recursos insuficientes para trazar tu ruta con descuento.');
-    }
-  } else if (!isFree && !canAfford(active.resources, ROAD_COST)) {
-    throw new Error('Recursos insuficientes para trazar una ruta marítima.');
+  const payment = getRoadPayment(state, active, waivedResource);
+  const usesCartographerDiscount = !isFree && payment.usesCartographer;
+  if (!isFree && !canAfford(active.resources, payment.cost)) {
+    throw new Error(
+      usesCartographerDiscount
+        ? 'Recursos insuficientes para trazar tu ruta con descuento.'
+        : 'Recursos insuficientes para trazar una ruta marítima.',
+    );
   }
 
-  if (
-    !isEdgeConnectedToPlayerNetwork(
-      state.board,
-      state.roads,
-      state.buildings,
-      edgeId,
-      active.id,
-    )
-  ) {
+  if (!canPlaceRoad(state, edgeId, active.id)) {
     throw new Error('La ruta debe estar libre y conectada a tu red.');
   }
 
   const nextPlayers = updatePlayer(state.players, active.id, (player) => ({
     ...player,
-    resources: isFree ? player.resources : subtractCost(player.resources, actualCost),
+    resources: isFree ? player.resources : subtractCost(player.resources, payment.cost),
     captainRoadDiscountUsed: player.captainRoadDiscountUsed || usesCartographerDiscount,
     stats: {
       ...player.stats,
@@ -1771,17 +2198,62 @@ export function buildRoad(
     ...logUpdate,
   };
 
-  const checkedFree: GameState =
-    rawNext.freeRoadsRemaining > 0 && getLegalRoadEdges(rawNext, false).length === 0
-      ? { ...rawNext, freeRoadsRemaining: 0 }
-      : rawNext;
-
   const explored = discoverHexes(
-    checkedFree,
+    dropUnusableFreeRoutes(rawNext),
     active.id,
     state.board.edgesById[edgeId].adjacentHexIds,
   );
   return applyVictoryCheck(updateLongestRoadAward(explored));
+}
+
+/** Free routes may be roads or ships; without room for either, they are lost. */
+function dropUnusableFreeRoutes(state: GameState): GameState {
+  return state.freeRoadsRemaining > 0 &&
+    getLegalRoadEdges(state, false).length === 0 &&
+    getLegalShipEdges(state, false).length === 0
+    ? { ...state, freeRoadsRemaining: 0 }
+    : state;
+}
+
+/**
+ * «Rutas y Corsarios»: launches a ship on a water edge next to a port, a citadel or another
+ * ship of the player. A free route of Construcción de Rutas pays for it too.
+ */
+export function buildShip(state: GameState, edgeId: string): GameState {
+  if (!state.board.isArchipelago) {
+    throw new Error('Los navíos solo navegan en «Rutas y Corsarios».');
+  }
+  if (!isBuildPhase(state.phase)) {
+    throw new Error('Ahora no puedes botar navíos.');
+  }
+  const active = getActivePlayer(state);
+  if (getPlayerPieceCounts(state, active.id).shipsLeft === 0) {
+    throw new Error(`Ya usaste tus ${MAX_SHIPS_PER_PLAYER} navíos.`);
+  }
+  const isFree = state.freeRoadsRemaining > 0;
+  const cost = getShipCost(state, active.id);
+  if (!isFree && !canAfford(active.resources, cost)) {
+    throw new Error('Recursos insuficientes para botar un navío.');
+  }
+  if (isEdgeBlockedByPirate(state, edgeId)) {
+    throw new Error('El Buque Corsario bloquea esas aguas.');
+  }
+  if (!canPlaceShip(state, edgeId, active.id)) {
+    throw new Error('El navío debe ir en agua libre, junto a un puerto u otro navío tuyo.');
+  }
+
+  const launched: GameState = {
+    ...state,
+    players: updatePlayer(state.players, active.id, (player) => ({
+      ...player,
+      resources: isFree ? player.resources : subtractCost(player.resources, cost),
+      stats: { ...player.stats, shipsBuilt: (player.stats.shipsBuilt ?? 0) + 1 },
+    })),
+    ships: { ...getShips(state), [edgeId]: active.id },
+    freeRoadsRemaining: isFree ? state.freeRoadsRemaining - 1 : 0,
+    ...appendLog(state, active, isFree ? 'Botó un Navío gratuito.' : 'Botó un Navío.'),
+  };
+  return applyVictoryCheck(updateLongestRoadAward(dropUnusableFreeRoutes(launched)));
 }
 
 export function buildSettlement(state: GameState, vertexId: string): GameState {
@@ -1798,7 +2270,7 @@ export function buildSettlement(state: GameState, vertexId: string): GameState {
   if (!checkDistanceRule(state.board, state.buildings, vertexId)) {
     throw new Error('El vértice debe estar libre y respetar la distancia mínima.');
   }
-  if (!isVertexConnectedToPlayerRoad(state.board, state.roads, vertexId, active.id)) {
+  if (!isVertexOnPlayerRoutes(state, vertexId, active.id)) {
     throw new Error('El puerto debe conectarse a una de tus rutas.');
   }
 
@@ -1833,9 +2305,21 @@ export function buildSettlement(state: GameState, vertexId: string): GameState {
   return applyVictoryCheck(updateLongestRoadAward(explored));
 }
 
-export function buildCity(state: GameState, vertexId: string): GameState {
+/** Upgrades a port. «Islas de Obsidiana» requires choosing its enclave; the classic rules have none. */
+export function buildCity(
+  state: GameState,
+  vertexId: string,
+  enclave?: EnclaveType,
+): GameState {
   if (!isBuildPhase(state.phase)) {
     throw new Error('Ahora no puedes ampliar a ciudadela.');
+  }
+  if (!hasObsidianRules(state)) {
+    if (enclave !== undefined) {
+      throw new Error('En «Travesía Clásica» las ciudadelas no se especializan.');
+    }
+  } else if (enclave === undefined || !ENCLAVE_TYPES.includes(enclave)) {
+    throw new Error('Elige entre Lonja Mercante, Fortaleza Costera y Astillero.');
   }
   const active = getActivePlayer(state);
   const usesForgerDiscount =
@@ -1868,8 +2352,8 @@ export function buildCity(state: GameState, vertexId: string): GameState {
     state,
     active,
     usesForgerDiscount
-      ? 'Erigió Ciudadela con habilidad de El Forjador (-1 Obsidiana, +1 PV).'
-      : 'Amplió un Puerto a Ciudadela (+1 PV).',
+      ? `Erigió ${enclave ? ENCLAVES[enclave].withArticle : 'Ciudadela'} con habilidad de El Forjador (-1 Obsidiana, +1 PV).`
+      : `Amplió un Puerto a ${enclave ? ENCLAVES[enclave].name : 'Ciudadela'} (+1 PV).`,
   );
 
   return applyVictoryCheck({
@@ -1877,7 +2361,7 @@ export function buildCity(state: GameState, vertexId: string): GameState {
     players: nextPlayers,
     buildings: {
       ...state.buildings,
-      [vertexId]: { ownerId: active.id, type: 'city' },
+      [vertexId]: { ownerId: active.id, type: 'city', ...(enclave ? { enclave } : {}) },
     },
     lastCaptainAbility: usesForgerDiscount
       ? captainEvent(state, active.id, 'forger', 'Ciudadela con -1 Obsidiana')
@@ -1999,7 +2483,7 @@ function resolveManeuverCard(
     const logUpdate = appendLog(
       state,
       active,
-      `Jugó ${MANEUVER_LABELS.knight}. Debe mover el corsario.`,
+      `Jugó ${MANEUVER_LABELS.knight}. Debe mover ${getCorsairLabel(state)}.`,
       'MOVE_ROBBER',
     );
     const afterKnight = updateLargestArmyAward({
@@ -2021,11 +2505,13 @@ function resolveManeuverCard(
       players: nextPlayers,
       maneuverPlayedThisTurn: true,
     };
-    const legalCount = getLegalRoadEdges(tempState, false).length;
+    const legalCount =
+      getLegalRoadEdges(tempState, false).length + getLegalShipEdges(tempState, false).length;
+    const { roadsLeft, shipsLeft } = getPlayerPieceCounts(tempState, active.id);
     const freeSlots = Math.min(
       2,
       legalCount,
-      getPlayerPieceCounts(tempState, active.id).roadsLeft,
+      state.board.isArchipelago ? roadsLeft + shipsLeft : roadsLeft,
     );
     const logUpdate = appendLog(
       tempState,
@@ -2071,7 +2557,7 @@ function resolveManeuverCard(
     };
   }
 
-  // Monopoly
+  // Monopoly: allies keep their cards
   if (!options.resource) {
     throw new Error('Debes elegir 1 recurso para Monopolio.');
   }
@@ -2083,7 +2569,7 @@ function resolveManeuverCard(
       return markPlayed(player);
     }
     const amount = player.resources[targetRes];
-    if (amount <= 0) {
+    if (amount <= 0 || areAllies(state, active.id, player.id)) {
       return player;
     }
     totalStolen += amount;
@@ -2130,26 +2616,17 @@ export function tradeWithBank(
     throw new Error('Debes elegir un recurso distinto para recibir.');
   }
   const active = getActivePlayer(state);
-  const ratio = getPlayerTradeRatio(state, active.id, giveResource);
+  const { ratio, base, usesDockDeal } = getTradeTerms(state, active.id, giveResource);
   if (active.resources[giveResource] < ratio) {
     throw new Error(
       `Necesitas ${ratio} de ${RESOURCE_LABELS[giveResource]} para el cambio ${ratio}:1.`,
     );
   }
 
-  const usedPort = ratio < (active.captainId === 'merchant' ? 3 : BANK_TRADE_RATIO);
-  // A harbour that already gives 2:1 for this resource does not spend the ability.
-  const usedDockDeal =
-    active.captainId === 'shipowner' &&
-    ratio === 2 &&
-    !state.board.ports.some(
-      (port) =>
-        port.resource === giveResource &&
-        port.vertexIds.some((vId) => state.buildings[vId]?.ownerId === active.id),
-    );
+  const usedPort = base < (active.captainId === 'merchant' ? 3 : BANK_TRADE_RATIO);
   const nextPlayers = updatePlayer(state.players, active.id, (player) => ({
     ...player,
-    ...(usedDockDeal ? { captainUsedOnTurn: state.turnSequence } : {}),
+    ...(usesDockDeal ? { captainUsedOnTurn: state.turnSequence } : {}),
     resources: addResource(
       addResource(player.resources, giveResource, -ratio),
       receiveResource,
@@ -2173,15 +2650,15 @@ export function tradeWithBank(
       port.vertexIds.some((vId) => state.buildings[vId]?.ownerId === active.id),
   );
   const usedMerchantRate =
-    active.captainId === 'merchant' && ratio === 3 && !hasGenericPort;
+    active.captainId === 'merchant' && base === 3 && !hasGenericPort;
 
   return {
     ...state,
     players: nextPlayers,
     lastCaptainAbility: usedMerchantRate
-      ? captainEvent(state, active.id, 'merchant', 'Cambio 3:1 del Mercader')
-      : usedDockDeal
-        ? captainEvent(state, active.id, 'shipowner', 'Cambio 2:1 en sus muelles')
+      ? captainEvent(state, active.id, 'merchant', `Cambio ${ratio}:1 del Mercader`)
+      : usesDockDeal
+        ? captainEvent(state, active.id, 'shipowner', `Cambio ${ratio}:1 en sus muelles`)
         : state.lastCaptainAbility,
     ...logUpdate,
   };
@@ -2223,14 +2700,21 @@ export function redeemTideTokens(
   };
 }
 
+/** Rivals always exchange something for something; allies can also give or ask for free. */
 function validateTradeHands(
   offering: ResourceHand,
   requesting: ResourceHand,
+  isBetweenAllies: boolean,
 ): void {
-  if (getTotalResourceCards(offering) <= 0) {
+  const given = getTotalResourceCards(offering);
+  const asked = getTotalResourceCards(requesting);
+  if (isBetweenAllies && given <= 0 && asked <= 0) {
+    throw new Error('Elige al menos 1 carta que ceder o pedir.');
+  }
+  if (!isBetweenAllies && given <= 0) {
     throw new Error('Debes ofrecer al menos 1 recurso.');
   }
-  if (getTotalResourceCards(requesting) <= 0) {
+  if (!isBetweenAllies && asked <= 0) {
     throw new Error('Debes pedir al menos 1 recurso.');
   }
   for (const res of RESOURCE_TYPES) {
@@ -2250,11 +2734,58 @@ function validateTradeHands(
 }
 
 function formatHandSummary(hand: ResourceHand): string {
-  return RESOURCE_TYPES.filter((res) => hand[res] > 0)
-    .map((res) => `${hand[res]} ${RESOURCE_LABELS[res]}`)
-    .join(' + ');
+  return (
+    RESOURCE_TYPES.filter((res) => hand[res] > 0)
+      .map((res) => `${hand[res]} ${RESOURCE_LABELS[res]}`)
+      .join(' + ') || 'nada'
+  );
 }
 
+/** Closes a deal between two players: `given` goes from the first to the second, `taken` back. */
+function exchangeCards(
+  players: readonly PlayerState[],
+  giverId: string,
+  receiverId: string,
+  given: ResourceHand,
+  taken: ResourceHand,
+): PlayerState[] {
+  const move = (player: PlayerState, gains: ResourceHand, losses: ResourceHand): PlayerState => ({
+    ...player,
+    resources: RESOURCE_TYPES.reduce(
+      (hand, res) => addResource(hand, res, gains[res] - losses[res]),
+      player.resources,
+    ),
+    stats: {
+      ...player.stats,
+      tradesMade: player.stats.tradesMade + 1,
+      playerTradesMade: (player.stats.playerTradesMade ?? 0) + 1,
+    },
+  });
+  const paid = updatePlayer(players, giverId, (p) => move(p, taken, given));
+  return updatePlayer(paid, receiverId, (p) => move(p, given, taken));
+}
+
+/** A gift between allies: the receiver has nothing to lose, so there is nothing to answer. */
+function giveCards(
+  state: GameState,
+  giver: PlayerState,
+  receiverId: string,
+  cards: ResourceHand,
+): GameState {
+  const receiver = state.players.find((p) => p.id === receiverId)!;
+  return {
+    ...state,
+    players: exchangeCards(state.players, giver.id, receiverId, cards, createEmptyHand()),
+    activeTradeOffer: null,
+    lastGift: { id: state.nextLogId, fromPlayerId: giver.id, toPlayerId: receiverId, cards },
+    ...appendLog(state, giver, `Cedió ${formatHandSummary(cards)} a ${receiver.name}.`),
+  };
+}
+
+/**
+ * The player on turn offers a deal. To an ally it may also be a request for nothing in
+ * return, or a gift, which is handed over at once instead of waiting for an answer.
+ */
 export function proposePlayerTrade(
   state: GameState,
   fromPlayerId: string,
@@ -2278,9 +2809,13 @@ export function proposePlayerTrade(
       throw new Error('Jugador destinatario inválido.');
     }
   }
-  validateTradeHands(offering, requesting);
+  const isToAlly = toPlayerId !== null && areAllies(state, fromPlayerId, toPlayerId);
+  validateTradeHands(offering, requesting, isToAlly);
   if (!canAfford(active.resources, offering)) {
     throw new Error('No tienes suficientes cartas para ofrecer ese intercambio.');
+  }
+  if (isToAlly && getTotalResourceCards(requesting) === 0) {
+    return giveCards(state, active, toPlayerId, offering);
   }
 
   const offer: TradeOffer = {
@@ -2341,41 +2876,13 @@ export function acceptPlayerTrade(
     throw new Error(`${responder.name} no dispone de los recursos solicitados.`);
   }
 
-  let nextPlayers = updatePlayer(state.players, proposer.id, (player) => ({
-    ...player,
-    resources: RESOURCE_TYPES.reduce(
-      (hand, res) =>
-        addResource(
-          hand,
-          res,
-          offer.requesting[res] - offer.offering[res],
-        ),
-      player.resources,
-    ),
-    stats: {
-      ...player.stats,
-      tradesMade: player.stats.tradesMade + 1,
-      playerTradesMade: (player.stats.playerTradesMade ?? 0) + 1,
-    },
-  }));
-
-  nextPlayers = updatePlayer(nextPlayers, responder.id, (player) => ({
-    ...player,
-    resources: RESOURCE_TYPES.reduce(
-      (hand, res) =>
-        addResource(
-          hand,
-          res,
-          offer.offering[res] - offer.requesting[res],
-        ),
-      player.resources,
-    ),
-    stats: {
-      ...player.stats,
-      tradesMade: player.stats.tradesMade + 1,
-      playerTradesMade: (player.stats.playerTradesMade ?? 0) + 1,
-    },
-  }));
+  const nextPlayers = exchangeCards(
+    state.players,
+    proposer.id,
+    responder.id,
+    offer.offering,
+    offer.requesting,
+  );
 
   const logUpdate = appendLog(
     state,
@@ -2528,9 +3035,13 @@ export function counterPlayerTrade(
   if (!counterPlayer) {
     throw new Error('Jugador no encontrado.');
   }
-  validateTradeHands(offering, requesting);
+  const isToAlly = areAllies(state, counterPlayerId, prevOffer.fromPlayerId);
+  validateTradeHands(offering, requesting, isToAlly);
   if (!canAfford(counterPlayer.resources, offering)) {
     throw new Error('No tienes suficientes cartas para esa contraoferta.');
+  }
+  if (isToAlly && getTotalResourceCards(requesting) === 0) {
+    return giveCards(state, counterPlayer, prevOffer.fromPlayerId, offering);
   }
 
   const nextOffer: TradeOffer = {
@@ -2600,6 +3111,7 @@ function canUseSpecialBuild(state: GameState, playerId: string): boolean {
     (state.maneuverDeck.length > 0 &&
       canAfford(getActivePlayer(asBuilder).resources, MANEUVER_COST)) ||
     getLegalRoadEdges(asBuilder).length > 0 ||
+    getLegalShipEdges(asBuilder).length > 0 ||
     getLegalSettlementVertices(asBuilder).length > 0 ||
     getLegalCityVertices(asBuilder).length > 0
   );
@@ -2664,13 +3176,24 @@ function startNextTurn(state: GameState, turnOwnerIndex: number, message: string
   const nextSequence = state.turnSequence + 1;
   const nextPlayer = state.players[nextPlayerIndex];
 
-  const logUpdate = appendLog(
+  const turnLog = appendLog(
     state,
     active,
     `${message} Turno de ${nextPlayer.name}.`,
     'ROLL_DICE',
     nextTurn,
   );
+  const tide = getTideStatus({ ...state, turnSequence: nextSequence });
+  const logUpdate =
+    tide?.turnsLeft === TIDE_TURNS
+      ? appendLog(
+          { ...state, ...turnLog },
+          nextPlayer,
+          `Cambia la marea: ${TIDES[tide.current].name}. ${TIDES[tide.current].effect}`,
+          'ROLL_DICE',
+          nextTurn,
+        )
+      : turnLog;
 
   // A title can change hands on a rival's turn; whoever already has enough points
   // wins as soon as their own turn begins.
@@ -2686,6 +3209,7 @@ function startNextTurn(state: GameState, turnOwnerIndex: number, message: string
     freeRoadsRemaining: 0,
     returnPhaseAfterRobber: 'MAIN_ACTION',
     pendingDiscards: {},
+    pendingIsletChoices: {},
     ...logUpdate,
   });
 }

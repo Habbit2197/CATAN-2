@@ -14,6 +14,11 @@ export function ScenarioDefs() {
         <stop offset="55%" stopColor="#a3b1b5" />
         <stop offset="100%" stopColor="#6c7f8a" />
       </radialGradient>
+      <radialGradient id="ob-islet" cx="42%" cy="36%" r="72%">
+        <stop offset="0%" stopColor="#5d5478" />
+        <stop offset="55%" stopColor="#322c47" />
+        <stop offset="100%" stopColor="#171320" />
+      </radialGradient>
     </>
   );
 }
@@ -28,6 +33,35 @@ export function SeaTileFace() {
         <path d="M-10 4q5 -4.500 10 0t10 0 M-28 18q4 -3.500 8 0t8 0 M8 22q4.500 -4 9 0t9 0" />
       </g>
       <path d="M0 -33l1.800 4.600 4.600 1.800-4.600 1.800L0 -20.200l-1.800-4.600-4.600-1.800 4.600-1.800Z" fill="#e9d9ad" opacity="0.35" />
+    </g>
+  );
+}
+
+/** Islote de Obsidiana: shards of volcanic glass around a calm centre for the token. */
+export function IsletTileFace() {
+  return (
+    <g>
+      <polygon points={HEX50} fill="url(#ob-islet)" stroke="#0e0b15" strokeWidth="1" />
+      <g stroke="#0e0b15" strokeWidth="0.900" strokeLinejoin="round">
+        {[
+          [-27, -8, 1],
+          [27, -6, 1.1],
+          [-22, 27, 0.9],
+          [23, 27, 1],
+        ].map(([x, y, scale]) => (
+          <g key={`${x}:${y}`} transform={`translate(${x} ${y}) scale(${scale})`}>
+            <path d="M-8 7 -5 -5 -1 7Z" fill="#6f648f" />
+            <path d="M-2 7 1 -14 4 7Z" fill="#a69bcb" />
+            <path d="M1 -14 8 7H4Z" fill="#453c61" />
+          </g>
+        ))}
+      </g>
+      {/* A resource of each kind: the owner picks one */}
+      <g transform="translate(0 -30)" stroke="#171320" strokeWidth="0.800">
+        {['#3d6b34', '#b8613a', '#b4cf78', '#f0cf72', '#a9a8a0'].map((color, i) => (
+          <circle key={color} cx={(i - 2) * 7} cy={Math.abs(i - 2) * 1.500} r="3.200" fill={color} />
+        ))}
+      </g>
     </g>
   );
 }

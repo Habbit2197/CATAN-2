@@ -4,8 +4,10 @@ import {
   buildCity,
   buildRoad,
   buildSettlement,
+  buildShip,
   buyManeuverCard,
   canAfford,
+  chooseIsletResource,
   counterPlayerTrade,
   createEmptyHand,
   discardResources,
@@ -14,27 +16,37 @@ import {
   getActivePlayer,
   getEffectiveCityCost,
   getLegalCityVertices,
+  getLegalPirateHexIds,
   getLegalRoadEdges,
   getLegalRobberHexIds,
   getLegalSettlementVertices,
   getLegalSetupRoadEdges,
   getLegalSetupSettlementVertices,
+  getLegalShipEdges,
   getLongestRoadLengths,
+  getPendingIsletChoices,
+  getPirateStealVictims,
   getPlayableManeuverCards,
   getPlayerTradeRatio,
+  getPlayerTradeRatios,
+  getPublicSidePoints,
+  getRoadCost,
   getRobberStealVictims,
+  getShipCost,
+  getShips,
   getTotalResourceCards,
   hasPendingDiscards,
+  isEdgeBlockedByPirate,
   LARGEST_ARMY_MIN_KNIGHTS,
   LONGEST_ROAD_MIN_LENGTH,
   MANEUVER_COST,
+  movePirate,
   moveRobber,
   placeSetupRoad,
   placeSetupSettlement,
   playManeuverCard,
   redeemTideTokens,
   rejectPlayerTrade,
-  ROAD_COST,
   rollDice,
   SETTLEMENT_COST,
   stealFromVictim,
@@ -42,22 +54,43 @@ import {
   tradeWithBank,
 } from './gameEngine.ts';
 import type { ResourceCost } from './gameEngine.ts';
-import { getVisiblePips } from './hexMath.ts';
-import type { BotLevel, GameState, PlayerState, ResourceHand, ResourceType } from './types.ts';
+import { getProbabilityPips, getVisiblePips, isLandVertex, isSeaEdge } from './hexMath.ts';
+import {
+  ENCLAVE_TYPES,
+  getProductionYield,
+  hasEnclave,
+  hasObsidianRules,
+  isCoastalHex,
+  isHexBlockedByRobber,
+  isHexFortified,
+} from './obsidianRules.ts';
+import { areAllies } from './teams.ts';
+import type {
+  BotLevel,
+  EnclaveType,
+  GameState,
+  HexTile,
+  PlayerState,
+  ResourceHand,
+  ResourceType,
+} from './types.ts';
 
 export type BotAction =
   | { readonly type: 'place_setup_settlement'; readonly vertexId: string }
   | { readonly type: 'place_setup_road'; readonly edgeId: string }
   | { readonly type: 'roll_dice' }
   | { readonly type: 'move_robber'; readonly hexId: string }
+  | { readonly type: 'move_pirate'; readonly hexId: string }
+  | { readonly type: 'choose_islet_resource'; readonly resource: ResourceType }
   | {
       readonly type: 'steal_from_victim';
       readonly victimId: string;
       readonly chosenResource?: ResourceType;
     }
-  | { readonly type: 'build_city'; readonly vertexId: string }
+  | { readonly type: 'build_city'; readonly vertexId: string; readonly enclave?: EnclaveType }
   | { readonly type: 'build_settlement'; readonly vertexId: string }
   | { readonly type: 'build_road'; readonly edgeId: string }
+  | { readonly type: 'build_ship'; readonly edgeId: string }
   | { readonly type: 'buy_maneuver' }
   | {
       readonly type: 'play_maneuver';
@@ -117,6 +150,13 @@ const RESOURCE_BASE_VALUE: Readonly<Record<ResourceType, number>> = {
 /** What a tile under the fog is worth: average pips plus the resource for finding it. */
 const UNEXPLORED_HEX_VALUE = 4.2;
 
+/** A resource of choice always fits, so each pip of an islet is worth more than any other. */
+const ISLET_PIP_VALUE = 1.5;
+
+/** Ships that a bot is willing to plan ahead, and what each one takes off the destination. */
+const MAX_VOYAGE_SHIPS = 5;
+const VOYAGE_SHIP_COST = 1.2;
+
 /** Expected production (sum of pips) per resource for a player, ignoring the corsair hex. */
 function getProductionProfile(
   state: GameState,
@@ -135,7 +175,7 @@ function getProductionProfile(
     if (!vertex) continue;
     for (const hexId of vertex.adjacentHexIds) {
       const hex = state.board.hexesById[hexId];
-      if (!hex || hex.terrain === 'desert' || hex.id === state.board.robberHexId) continue;
+      if (!hex || hex.terrain === 'desert' || isHexBlockedByRobber(state, hex.id)) continue;
       profile[hex.terrain] +=
         getVisiblePips(hex) * (building.type === 'city' ? 2 : 1);
     }
@@ -183,12 +223,16 @@ function scoreVertex(state: GameState, vertexId: string, playerId?: string): num
       score += UNEXPLORED_HEX_VALUE;
       continue;
     }
+    if (hex.isObsidianIslet) {
+      score += getVisiblePips(hex) * ISLET_PIP_VALUE + 2.2;
+      continue;
+    }
     if (hex.terrain === 'desert') {
       score -= 0.8;
       continue;
     }
     const pips = getVisiblePips(hex);
-    const blocked = hex.id === state.board.robberHexId ? 0.35 : 1;
+    const blocked = isHexBlockedByRobber(state, hex.id) ? 0.35 : 1;
     score += pips * RESOURCE_BASE_VALUE[hex.terrain] * blocked;
     distinctTerrains.add(hex.terrain);
 
@@ -265,6 +309,72 @@ function scoreRoadEdge(state: GameState, edgeId: string, botId: string): number 
   return best + discoveries.length * 1.5;
 }
 
+/**
+ * Best port site that a line of ships starting with this edge can reach, discounting the
+ * ships still needed. Zero when it leads nowhere.
+ */
+function scoreShipEdge(state: GameState, edgeId: string, botId: string): number {
+  const { board, buildings, roads } = state;
+  const ships = getShips(state);
+  const isStart = (vertexId: string) =>
+    buildings[vertexId] !== undefined ||
+    board.verticesById[vertexId].adjacentEdgeIds.some((id) => ships[id] === botId);
+
+  let best = 0;
+  const firstEdge = board.edgesById[edgeId];
+  const seen = new Set<string>(firstEdge.vertexIds);
+  let frontier = firstEdge.vertexIds.filter((id) => !isStart(id));
+  for (let extraShips = 0; extraShips < MAX_VOYAGE_SHIPS && frontier.length > 0; extraShips++) {
+    const next: string[] = [];
+    for (const vertexId of frontier) {
+      const vertex = board.verticesById[vertexId];
+      if (
+        isLandVertex(board, vertex) &&
+        vertex.adjacentVertexIds.every((adj) => !buildings[adj])
+      ) {
+        best = Math.max(best, scoreVertex(state, vertexId, botId) + 4 - extraShips * VOYAGE_SHIP_COST);
+      }
+      for (const id of vertex.adjacentEdgeIds) {
+        const edge = board.edgesById[id];
+        const ahead = edge.vertexIds.find((vId) => vId !== vertexId)!;
+        if (
+          seen.has(ahead) ||
+          buildings[ahead] ||
+          roads[id] ||
+          ships[id] ||
+          !isSeaEdge(board, edge) ||
+          isEdgeBlockedByPirate(state, id)
+        ) {
+          continue;
+        }
+        seen.add(ahead);
+        next.push(ahead);
+      }
+    }
+    frontier = next;
+  }
+  return best;
+}
+
+/** The better of the best road and the best ship among the legal ones. */
+function pickRoute(
+  state: GameState,
+  roadEdges: readonly string[],
+  shipEdges: readonly string[],
+  level: BotLevel,
+  rng: () => number,
+): BotAction | null {
+  const botId = getActivePlayer(state).id;
+  const scoreRoad = (id: string) => scoreRoadEdge(state, id, botId);
+  const scoreShip = (id: string) => scoreShipEdge(state, id, botId);
+  const road = roadEdges.length > 0 ? pickByScore(roadEdges, scoreRoad, level, rng) : null;
+  const ship = shipEdges.length > 0 ? pickByScore(shipEdges, scoreShip, level, rng) : null;
+  if (ship && (!road || scoreShip(ship) > scoreRoad(road))) {
+    return { type: 'build_ship', edgeId: ship };
+  }
+  return road ? { type: 'build_road', edgeId: road } : null;
+}
+
 function findMissingResourcesForCost(
   hand: ResourceHand,
   cost: ResourceCost,
@@ -279,14 +389,97 @@ function findMissingResourcesForCost(
   return missing;
 }
 
+function getRouteCosts(state: GameState, playerId: string): readonly ResourceCost[] {
+  const roadCost = getRoadCost(state, playerId);
+  return state.board.isArchipelago ? [roadCost, getShipCost(state, playerId)] : [roadCost];
+}
+
+/** Rolls out of 36 in which a tile pays, as far as anyone can see. */
+function getRollOdds(hex: HexTile): number {
+  return hex.isHidden ? 0 : getProbabilityPips(hex.numberToken);
+}
+
+/** Share of what a bot collects that ends up at the bank, and how much it values each card saved. */
+const BANK_TRADE_WEIGHT = 3;
+/** The Teca that the first Astillero will spare in the routes still to come. */
+const SPARED_TIMBER_VALUE = 2.5;
+/** Pips that a sheltered tile keeps, weighed against the rolls in which no corsair comes. */
+const SHELTER_WEIGHT = 0.32;
+
+/** What each enclave would bring to a bot on that port, in pips. */
+function scoreEnclave(
+  state: GameState,
+  vertexId: string,
+  playerId: string,
+  enclave: EnclaveType,
+): number {
+  const hexes = state.board.verticesById[vertexId].adjacentHexIds.map((id) => state.board.hexesById[id]);
+  switch (enclave) {
+    case 'shipyard':
+      return (
+        hexes
+          .filter((hex) => isCoastalHex(state.board, hex.id))
+          .reduce((sum, hex) => sum + getRollOdds(hex), 0) +
+        (hasEnclave(state, playerId, 'shipyard') ? 0 : SPARED_TIMBER_VALUE)
+      );
+    case 'market': {
+      // A second one changes nothing
+      if (hasEnclave(state, playerId, 'market')) return 0;
+      const now = getPlayerTradeRatios(state, playerId);
+      const then = getPlayerTradeRatios(
+        {
+          ...state,
+          buildings: { ...state.buildings, [vertexId]: { ownerId: playerId, type: 'city', enclave } },
+        },
+        playerId,
+      );
+      const profile = getProductionProfile(state, playerId);
+      return RESOURCE_ORDER.reduce(
+        (sum, res) => sum + profile[res] * (1 / then[res] - 1 / now[res]) * BANK_TRADE_WEIGHT,
+        0,
+      );
+    }
+    case 'fortress':
+      return hexes
+        .filter((hex) => !isHexFortified(state, hex.id))
+        .reduce((sum, hex) => {
+          const ownYield = hex.vertexIds.reduce((cards, id) => {
+            const building = id === vertexId ? { ownerId: playerId, type: 'city' as const } : state.buildings[id];
+            return building && isOwnSide(state, building.ownerId, playerId)
+              ? cards + getProductionYield(state, hex, building)
+              : cards;
+          }, 0);
+          const isUnderSiege = hex.id === state.board.robberHexId ? 2 : 1;
+          return sum + getRollOdds(hex) * ownYield * SHELTER_WEIGHT * isUnderSiege;
+        }, 0);
+  }
+}
+
+/** Lonja, Fortaleza or Astillero, whichever suits that spot of the map best. */
+export function chooseBotEnclave(
+  state: GameState,
+  vertexId: string,
+  playerId: string,
+  level: BotLevel = 'navigator',
+  rng: () => number = Math.random,
+): EnclaveType {
+  return pickByScore(
+    ENCLAVE_TYPES,
+    (id) => scoreEnclave(state, vertexId, playerId, id as EnclaveType),
+    level,
+    rng,
+  ) as EnclaveType;
+}
+
 function chooseNeededResource(state: GameState): ResourceType {
   const active = getActivePlayer(state);
   const cityCost = getEffectiveCityCost(active);
   const hasSettlementToUpgrade =
     getLegalCityVertices(state, false).length > 0;
+  const routeCosts = getRouteCosts(state, active.id);
   const targetCosts: readonly ResourceCost[] = hasSettlementToUpgrade
-    ? [cityCost, SETTLEMENT_COST, ROAD_COST, MANEUVER_COST]
-    : [SETTLEMENT_COST, ROAD_COST, cityCost, MANEUVER_COST];
+    ? [cityCost, SETTLEMENT_COST, ...routeCosts, MANEUVER_COST]
+    : [SETTLEMENT_COST, ...routeCosts, cityCost, MANEUVER_COST];
 
   for (const cost of targetCosts) {
     const missing = findMissingResourcesForCost(active.resources, cost);
@@ -304,8 +497,8 @@ function chooseBestTradeForGoal(
   const cityCost = getEffectiveCityCost(active);
   const candidateGoals: readonly ResourceCost[] =
     getLegalCityVertices(state, false).length > 0
-      ? [cityCost, SETTLEMENT_COST, ROAD_COST]
-      : [SETTLEMENT_COST, ROAD_COST, MANEUVER_COST];
+      ? [cityCost, SETTLEMENT_COST, ...getRouteCosts(state, active.id)]
+      : [SETTLEMENT_COST, ...getRouteCosts(state, active.id), MANEUVER_COST];
 
   for (const goal of candidateGoals) {
     if (canAfford(active.resources, goal)) {
@@ -332,14 +525,43 @@ function chooseBestTradeForGoal(
   return null;
 }
 
-function isRobberBlockingPlayer(state: GameState, playerId: string): boolean {
+/** Also true for the allies of a player. */
+function isOwnSide(state: GameState, ownerId: string, playerId: string): boolean {
+  return ownerId === playerId || areAllies(state, playerId, ownerId);
+}
+
+/** Whether the corsair holds a tile with a port of the player, or of an ally. */
+function isRobberBlockingSide(state: GameState, playerId: string): boolean {
   const robberHex = state.board.hexesById[state.board.robberHexId];
-  if (!robberHex) {
+  if (!robberHex || isHexFortified(state, robberHex.id)) {
     return false;
   }
-  return robberHex.vertexIds.some(
-    (vId) => state.buildings[vId]?.ownerId === playerId,
+  return robberHex.vertexIds.some((vId) => {
+    const building = state.buildings[vId];
+    return building !== undefined && isOwnSide(state, building.ownerId, playerId);
+  });
+}
+
+/** Tiles or waters that harm no ally; all of them when there is no such place. */
+function sparingAllies(
+  hexIds: readonly string[],
+  getOwnerIds: (hexId: string) => readonly string[],
+  state: GameState,
+  selfId: string,
+): readonly string[] {
+  const harmless = hexIds.filter(
+    (hexId) => !getOwnerIds(hexId).some((ownerId) => areAllies(state, selfId, ownerId)),
   );
+  return harmless.length > 0 ? harmless : hexIds;
+}
+
+function getPortOwnerIds(state: GameState, hexId: string): string[] {
+  return state.board.hexesById[hexId].vertexIds.flatMap((id) => state.buildings[id]?.ownerId ?? []);
+}
+
+function getShipOwnerIds(state: GameState, hexId: string): string[] {
+  const ships = getShips(state);
+  return state.board.hexesById[hexId].edgeIds.flatMap((id) => ships[id] ?? []);
 }
 
 /** Public victory points (what a human at the table could see). */
@@ -349,14 +571,14 @@ function getPublicVp(player: PlayerState): number {
 
 /** Threat weight of a rival: the leader is the main target of the corsair. */
 function getThreatWeight(state: GameState, playerId: string, selfId: string): number {
-  const rivals = state.players.filter((p) => p.id !== selfId);
+  const rivals = state.players.filter((p) => !isOwnSide(state, p.id, selfId));
   const maxVp = Math.max(0, ...rivals.map(getPublicVp));
   const player = state.players.find((p) => p.id === playerId);
   if (!player) return 0;
   const vp = getPublicVp(player);
   let weight = 1 + vp * 0.45;
   if (vp === maxVp && vp > 0) weight *= 1.7;
-  if (vp >= state.victoryTarget - 2) weight *= 1.5;
+  if (getPublicSidePoints(state, player) >= state.victoryTarget - 2) weight *= 1.5;
   return weight;
 }
 
@@ -369,7 +591,7 @@ function scoreRobberHex(state: GameState, hexId: string, selfId: string): number
   for (const vId of hex.vertexIds) {
     const building = state.buildings[vId];
     if (!building) continue;
-    if (building.ownerId === selfId) {
+    if (isOwnSide(state, building.ownerId, selfId)) {
       touchesSelf = true;
       continue;
     }
@@ -382,6 +604,20 @@ function scoreRobberHex(state: GameState, hexId: string, selfId: string): number
     0,
   );
   return damage * (pips + 0.5) + stealValue * 2.5 - (touchesSelf ? 250 : 0);
+}
+
+/** On the same scale as `scoreRobberHex`: a robbery, and rival ships left without a way on. */
+function scorePirateHex(state: GameState, hexId: string, selfId: string): number {
+  const blocked = getShipOwnerIds(state, hexId).reduce(
+    (sum, ownerId) =>
+      sum + (isOwnSide(state, ownerId, selfId) ? -6 : 2.5 * getThreatWeight(state, ownerId, selfId)),
+    0,
+  );
+  const stealValue = Math.max(
+    0,
+    ...getPirateStealVictims(state, hexId).map((id) => getThreatWeight(state, id, selfId)),
+  );
+  return blocked + stealValue * 2.5;
 }
 
 function pickStealVictim(state: GameState, victimIds: readonly string[], selfId: string): string {
@@ -431,6 +667,32 @@ export function getNextPendingBotDiscarder(state: GameState): PlayerState | null
   return state.players.find((p) => p.isBot && pending[p.id] !== undefined) ?? null;
 }
 
+/** What a bot takes from an Islote de Obsidiana: the first card missing for its next build. */
+export function decideBotIsletResource(state: GameState, botId: string): ResourceType {
+  const bot = state.players.find((p) => p.id === botId);
+  if (!bot) return 'wheat';
+  const goals: readonly ResourceCost[] = [
+    getPrimaryGoalForPlayer(state, bot),
+    SETTLEMENT_COST,
+    ...getRouteCosts(state, bot.id),
+    MANEUVER_COST,
+  ];
+  for (const goal of goals) {
+    const missing = findMissingResourcesForCost(bot.resources, goal);
+    if (missing.length > 0) return missing[0];
+  }
+  return 'wheat';
+}
+
+export function getNextPendingBotIsletChooser(state: GameState): PlayerState | null {
+  const pending = getPendingIsletChoices(state);
+  return state.players.find((p) => p.isBot && pending[p.id] !== undefined) ?? null;
+}
+
+export function respondBotIsletChoice(state: GameState, botId: string): GameState {
+  return chooseIsletResource(state, botId, decideBotIsletResource(state, botId));
+}
+
 export function respondBotDiscard(state: GameState, botId: string): GameState {
   return discardResources(state, botId, decideBotDiscard(state, botId));
 }
@@ -477,8 +739,9 @@ function withExtraResource(
 function shouldBuildRoad(state: GameState, player: PlayerState, level: BotLevel): boolean {
   const hasOpenSite = getLegalSettlementVertices(state, false).length > 0;
   if (!hasOpenSite) return true;
-  if (level !== 'strategist') return player.stats.roadsBuilt < 6;
-  if (state.longestRoadOwnerId === player.id) return false;
+  if (level !== 'strategist') return player.stats.roadsBuilt + (player.stats.shipsBuilt ?? 0) < 6;
+  // Taking the title from an ally would not give the team a single point
+  if (state.longestRoadOwnerId && isOwnSide(state, state.longestRoadOwnerId, player.id)) return false;
   const length = getLongestRoadLengths(state)[player.id] ?? 0;
   const target = Math.max(LONGEST_ROAD_MIN_LENGTH, state.longestRoadLength + 1);
   return target - length <= 2;
@@ -519,7 +782,7 @@ export function decideBotAction(
   if (state.phase === 'ROLL_DICE') {
     const playable = getPlayableManeuverCards(state);
     const knight = playable.find((c) => c.type === 'knight');
-    if (knight && isRobberBlockingPlayer(state, active.id)) {
+    if (knight && isRobberBlockingSide(state, active.id)) {
       return { type: 'play_maneuver', cardId: knight.id };
     }
     return { type: 'roll_dice' };
@@ -553,12 +816,36 @@ export function decideBotAction(
       return { type: 'steal_from_victim', victimId };
     }
 
-    const legalHexes = getLegalRobberHexIds(state);
-    if (legalHexes.length === 0) {
+    // Sending the ship instead would leave the corsair on one of its own islands.
+    const waters = isRobberBlockingSide(state, active.id)
+      ? []
+      : sparingAllies(
+          getLegalPirateHexIds(state),
+          (id) => getShipOwnerIds(state, id),
+          state,
+          active.id,
+        );
+    const landHexes = sparingAllies(
+      getLegalRobberHexIds(state),
+      (id) => getPortOwnerIds(state, id),
+      state,
+      active.id,
+    );
+    if (waters.length > 0) {
+      const bestWater = pickByScore(waters, (id) => scorePirateHex(state, id, active.id), level, rng);
+      const bestOnLand = Math.max(
+        ...landHexes.map((id) => scoreRobberHex(state, id, active.id)),
+      );
+      if (scorePirateHex(state, bestWater, active.id) > bestOnLand) {
+        return { type: 'move_pirate', hexId: bestWater };
+      }
+    }
+
+    if (landHexes.length === 0) {
       return null;
     }
     const bestHex = pickByScore(
-      legalHexes,
+      landHexes,
       (id) => scoreRobberHex(state, id, active.id),
       level,
       rng,
@@ -566,19 +853,37 @@ export function decideBotAction(
     return { type: 'move_robber', hexId: bestHex };
   }
 
+  if (state.phase === 'CHOOSE_RESOURCE') {
+    // The active bot takes its own share; otherwise it waits for the others.
+    return getPendingIsletChoices(state)[active.id] === undefined
+      ? null
+      : { type: 'choose_islet_resource', resource: decideBotIsletResource(state, active.id) };
+  }
+
   // MAIN_ACTION and SPECIAL_BUILD
   if (state.freeRoadsRemaining > 0) {
-    const freeEdges = getLegalRoadEdges(state, false);
-    if (freeEdges.length > 0) {
-      const bestEdge = pickByScore(freeEdges, (id) => scoreRoadEdge(state, id, active.id), level, rng);
-      return { type: 'build_road', edgeId: bestEdge };
+    const freeRoute = pickRoute(
+      state,
+      getLegalRoadEdges(state, false),
+      getLegalShipEdges(state, false),
+      level,
+      rng,
+    );
+    if (freeRoute) {
+      return freeRoute;
     }
   }
 
   const legalCities = getLegalCityVertices(state);
   if (legalCities.length > 0) {
     const bestCity = pickByScore(legalCities, (id) => scoreVertex(state, id), level, rng);
-    return { type: 'build_city', vertexId: bestCity };
+    return {
+      type: 'build_city',
+      vertexId: bestCity,
+      ...(hasObsidianRules(state)
+        ? { enclave: chooseBotEnclave(state, bestCity, active.id, level, rng) }
+        : {}),
+    };
   }
 
   const legalSettlements = getLegalSettlementVertices(state);
@@ -605,7 +910,10 @@ export function decideBotAction(
     }
 
     const roadCard = playableCards.find((c) => c.type === 'road_building');
-    if (roadCard && getLegalRoadEdges(state, false).length > 0) {
+    if (
+      roadCard &&
+      (getLegalRoadEdges(state, false).length > 0 || getLegalShipEdges(state, false).length > 0)
+    ) {
       return { type: 'play_maneuver', cardId: roadCard.id };
     }
 
@@ -613,7 +921,7 @@ export function decideBotAction(
     if (monopoly) {
       const rivalsHold = (res: ResourceType) =>
         state.players.reduce(
-          (acc, p) => (p.id === active.id ? acc : acc + p.resources[res]),
+          (acc, p) => (isOwnSide(state, p.id, active.id) ? acc : acc + p.resources[res]),
           0,
         );
       const bestRes = [...RESOURCE_ORDER].sort((a, b) => {
@@ -627,12 +935,12 @@ export function decideBotAction(
 
     const knight = playableCards.find((c) => c.type === 'knight');
     const wouldTakeArmy =
-      state.largestArmyOwnerId !== active.id &&
+      !(state.largestArmyOwnerId && isOwnSide(state, state.largestArmyOwnerId, active.id)) &&
       active.knightsPlayed + 1 >= LARGEST_ARMY_MIN_KNIGHTS &&
       active.knightsPlayed + 1 > state.largestArmySize;
     if (
       knight &&
-      (isRobberBlockingPlayer(state, active.id) ||
+      (isRobberBlockingSide(state, active.id) ||
         wouldTakeArmy ||
         active.knightsPlayed >= 2)
     ) {
@@ -671,14 +979,17 @@ export function decideBotAction(
     };
   }
 
-  // Build road if expanding network toward open settlement or Longest Road
+  // Build a road or a ship if expanding toward open settlements or the Longest Road
   const legalRoads = getLegalRoadEdges(state);
+  const legalShips = getLegalShipEdges(state);
   if (
-    legalRoads.length > 0 &&
+    legalRoads.length + legalShips.length > 0 &&
     shouldBuildRoad(state, active, level)
   ) {
-    const bestEdge = pickByScore(legalRoads, (id) => scoreRoadEdge(state, id, active.id), level, rng);
-    return { type: 'build_road', edgeId: bestEdge };
+    const route = pickRoute(state, legalRoads, legalShips, level, rng);
+    if (route) {
+      return route;
+    }
   }
 
   // Buy maneuver card if affordable
@@ -703,6 +1014,10 @@ export function executeBotAction(
       return rollDice(state, rng);
     case 'move_robber':
       return moveRobber(state, action.hexId, undefined, rng);
+    case 'move_pirate':
+      return movePirate(state, action.hexId, undefined, rng);
+    case 'choose_islet_resource':
+      return chooseIsletResource(state, getActivePlayer(state).id, action.resource);
     case 'steal_from_victim':
       return stealFromVictim(
         state,
@@ -711,11 +1026,13 @@ export function executeBotAction(
         action.chosenResource,
       );
     case 'build_city':
-      return buildCity(state, action.vertexId);
+      return buildCity(state, action.vertexId, action.enclave);
     case 'build_settlement':
       return buildSettlement(state, action.vertexId);
     case 'build_road':
       return buildRoad(state, action.edgeId);
+    case 'build_ship':
+      return buildShip(state, action.edgeId);
     case 'buy_maneuver':
       return buyManeuverCard(state);
     case 'play_maneuver':
@@ -832,9 +1149,14 @@ export function decideBotTradeResponse(
   const missingBefore = countMissingForCost(bot.resources, goal);
   const missingAfter = countMissingForCost(afterHand, goal);
 
+  // An ally gets whatever they ask for, unless it takes away a build already in hand.
+  if (areAllies(state, botId, offer.fromPlayerId)) {
+    return { type: missingBefore === 0 && missingAfter > 0 ? 'reject' : 'accept' };
+  }
+
   // Never feed a rival who is about to win.
   const proposer = state.players.find((p) => p.id === offer.fromPlayerId);
-  const proposerVp = proposer ? getPublicVp(proposer) : 0;
+  const proposerVp = proposer ? getPublicSidePoints(state, proposer) : 0;
   if (proposerVp >= state.victoryTarget - 2 && missingAfter > 0) {
     return { type: 'reject' };
   }

@@ -7,6 +7,7 @@ import {
   getTradeableBankResources,
   TIDE_TRADE_COST,
 } from '../core/gameEngine.ts';
+import { areAllies } from '../core/teams.ts';
 import type {
   GameState,
   PlayerState,
@@ -57,7 +58,15 @@ function adjustHand(
   return { ...hand, [res]: next };
 }
 
+function formatCards(count: number): string {
+  return count === 1 ? '1 carta' : `${count} cartas`;
+}
+
 function HandChips({ hand }: { readonly hand: ResourceHand }) {
+  // Allies can give or ask for nothing in return
+  if (getTotalResourceCards(hand) === 0) {
+    return <small className="offer-nothing">Nada</small>;
+  }
   return (
     <div className="offer-chips-row">
       {RESOURCE_ORDER.filter((res) => hand[res] > 0).map((res) => (
@@ -109,12 +118,16 @@ export function TradeModal({
   });
   const [tideReceive, setTideReceive] = useState<ResourceType>('wheat');
 
-  const rivals = state.players.filter((p) => p.id !== player.id);
+  const isAlly = (id: string) => areAllies(state, player.id, id);
+  const partners = state.players
+    .filter((p) => p.id !== player.id)
+    .sort((a, b) => Number(isAlly(b.id)) - Number(isAlly(a.id)));
+  const ally = partners.find((p) => p.id === targetPlayerId && isAlly(p.id));
   const totalOffering = getTotalResourceCards(offering);
   const totalRequesting = getTotalResourceCards(requesting);
+  const isGift = ally !== undefined && totalOffering > 0 && totalRequesting === 0;
   const canSendPlayerOffer =
-    totalOffering > 0 &&
-    totalRequesting > 0 &&
+    (ally ? totalOffering + totalRequesting > 0 : totalOffering > 0 && totalRequesting > 0) &&
     canAfford(player.resources, offering);
 
   const activeRatio = ratios[giveResource];
@@ -205,7 +218,7 @@ export function TradeModal({
                   >
                     Todos
                   </button>
-                  {rivals.map((r) => (
+                  {partners.map((r) => (
                     <button
                       key={r.id}
                       type="button"
@@ -219,11 +232,17 @@ export function TradeModal({
                         style={{ backgroundColor: r.color }}
                         aria-hidden="true"
                       />
-                      {r.name}
+                      {r.name}{' '}
+                      {isAlly(r.id) && <small className="ally-tag">aliado</small>}
                     </button>
                   ))}
                 </div>
               </div>
+            )}
+            {ally && (
+              <small className="options-note" aria-live="polite">
+                {ally.name} es de tu equipo: puedes cederle cartas sin recibir nada, o pedírselas.
+              </small>
             )}
 
             <div className="trade-section">
@@ -353,7 +372,13 @@ export function TradeModal({
                 }
               }}
             >
-              {isCounterMode ? 'Enviar contraoferta' : 'Enviar oferta'}
+              {isGift
+                ? `Ceder ${formatCards(totalOffering)} a ${ally.name}`
+                : ally && totalOffering === 0 && totalRequesting > 0
+                  ? `Pedir ${formatCards(totalRequesting)} a ${ally.name}`
+                  : isCounterMode
+                    ? 'Enviar contraoferta'
+                    : 'Enviar oferta'}
             </button>
           </div>
         ) : (

@@ -17,15 +17,17 @@ export const LOG_CATEGORIES: readonly {
 
 /** The verb that opens each engine message decides; the first match wins. */
 const RULES: readonly (readonly [RegExp, LogCategory])[] = [
-  [/^tiró/i, 'roll'],
+  [/^(tiró|eligió)/i, 'roll'],
   [/^(jugó|adquirió)/i, 'card'],
   [/gana la partida|^(reclama|pierde|obtiene)/i, 'honour'],
-  [/^(fundó|trazó|erigió|amplió|descubrió)/i, 'build'],
+  [/^(fundó|trazó|botó|erigió|amplió|descubrió)/i, 'build'],
   [/corsario|robó|robar|^descartó/i, 'corsair'],
-  [/intercamb|canjeó|oferta|contraofertó/i, 'trade'],
+  [/^cedió|intercamb|canjeó|oferta|contraofertó/i, 'trade'],
 ];
 
-/** null for entries that only mark time: the start of the match and changes of turn. */
+/** null for entries that only mark time: the start of the match, changes of turn and tides. */
 export function getLogCategory(message: string): LogCategory | null {
+  // One of the tides is named after the corsairs
+  if (/^cambia la marea/i.test(message)) return null;
   return RULES.find(([pattern]) => pattern.test(message))?.[1] ?? null;
 }

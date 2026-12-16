@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createGameState, DEFAULT_PLAYER_PRESETS, tradeWithBank } from '../core/gameEngine.ts';
 import { CAPTAIN_ORDER, STARTER_CAPTAINS } from '../core/captains.ts';
 import { generateBoard } from '../core/hexMath.ts';
-import type { GameState, PlayerState } from '../core/types.ts';
+import type { GameState, PlayerState, TeamId } from '../core/types.ts';
 import {
   ACHIEVEMENTS,
   evaluateAchievements,
@@ -35,6 +35,21 @@ describe('achievements', () => {
     expect(evaluateAchievements(won, 'p1')).toEqual(['win_forger', 'no_ports', 'beat_strategist']);
     expect(evaluateAchievements(won, 'p2')).toEqual([]);
     expect(evaluateAchievements({ ...won, phase: 'MAIN_ACTION' }, 'p1')).toEqual([]);
+  });
+
+  it('gives win medals to the whole team, and only for beating a rival strategist', () => {
+    const allied = (strategistTeam: TeamId): GameState => ({
+      ...won,
+      winnerTeamId: 'amber',
+      players: won.players.map((p) => ({
+        ...p,
+        teamId: p.id === 'p3' ? strategistTeam : p.id === 'p1' ? 'amber' : 'obsidian',
+      })),
+    });
+    expect(evaluateAchievements(allied('amber'), 'p1')).not.toContain('beat_strategist');
+    expect(evaluateAchievements(allied('amber'), 'p3')).toContain('no_ports');
+    expect(evaluateAchievements(allied('amber'), 'p2')).toEqual([]);
+    expect(evaluateAchievements(allied('obsidian'), 'p1')).toContain('beat_strategist');
   });
 
   it('gives the swift medal below 45 turns, not at 45', () => {

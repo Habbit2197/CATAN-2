@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import {
   BOT_LEVELS,
+  chooseBotEnclave,
   decideBotAction,
   executeBotAction,
   getNextPendingBotDiscarder,
+  getNextPendingBotIsletChooser,
   getNextPendingBotTradeResponder,
   respondBotDiscard,
+  respondBotIsletChoice,
   respondBotToRoomTradeOffer,
   stepBot,
 } from '../../app/src/core/botPlayer.ts';
@@ -16,7 +19,9 @@ import {
   buildCity,
   buildRoad,
   buildSettlement,
+  buildShip,
   buyManeuverCard,
+  chooseIsletResource,
   confirmPlayerTrade,
   counterPlayerTrade,
   createGameState,
@@ -25,7 +30,9 @@ import {
   filterStateForPlayer,
   getActivePlayer,
   getPendingDiscards,
+  getPendingIsletChoices,
   isBuildPhase,
+  movePirate,
   moveRobber,
   placeSetupRoad,
   placeSetupSettlement,
@@ -47,11 +54,19 @@ import {
   normalizeSeatCount,
   SPECIAL_BUILD_SECONDS,
 } from '../../app/src/core/gameOptions.ts';
+import { hasObsidianRules } from '../../app/src/core/obsidianRules.ts';
 import type { GameOptions, SeatCount } from '../../app/src/core/gameOptions.ts';
 import { generateBoard } from '../../app/src/core/hexMath.ts';
 import { getReactionText, REACTION_COOLDOWN_MS } from '../../app/src/core/reactions.ts';
 import type { ReactionEvent, ReactionId } from '../../app/src/core/reactions.ts';
-import type { BotLevel, GameState, PlayerConfig } from '../../app/src/core/types.ts';
+import {
+  areTeamsEven,
+  getOtherTeam,
+  getSmallerTeam,
+  isAllianceCrew,
+  TEAM_IDS,
+} from '../../app/src/core/teams.ts';
+import type { BotLevel, GameState, PlayerConfig, TeamId } from '../../app/src/core/types.ts';
 import type {
   ClientGameAction,
   RoomPlayerInfo,
@@ -70,6 +85,8 @@ interface InternalRoomPlayer {
   ready: boolean;
   /** Set for seats played by the server. */
   readonly botLevel: BotLevel | null;
+  /** Always assigned, but only shown and used while the room is set to «Alianzas». */
+  teamId: TeamId;
   /** Time of the last reaction, to keep one player from flooding the table. */
   lastReactionAt?: number;
 }
@@ -108,13 +125,17 @@ function hasConnectedPerson(room: InternalRoom): boolean {
   return room.players.some((p) => p.botLevel === null && p.connected);
 }
 
-/** A room for five or six always sails with «Gran Flota», whoever ends up aboard. */
+/**
+ * A room for five or six always sails with «Gran Flota», whoever ends up aboard. Only the
+ * rooms that split into two equal teams can play «Alianzas».
+ */
 function normalizeRoomOptions(
   raw: unknown,
   maxPlayers: SeatCount,
   base?: GameOptions,
 ): GameOptions {
-  const options = normalizeGameOptions(raw, base);
+  const { alliances, ...rest } = normalizeGameOptions(raw, base);
+  const options = alliances && isAllianceCrew(maxPlayers) ? { ...rest, alliances } : rest;
   return maxPlayers >= GRAND_FLEET_MIN_PLAYERS ? { ...options, grandFleet: true } : options;
 }
 
@@ -129,13 +150,18 @@ function isBotPending(state: GameState): boolean {
   if (state.phase === 'GAME_OVER') {
     return false;
   }
-  if (getNextPendingBotDiscarder(state) || getNextPendingBotTradeResponder(state)) {
+  if (
+    getNextPendingBotDiscarder(state) ||
+    getNextPendingBotIsletChooser(state) ||
+    getNextPendingBotTradeResponder(state)
+  ) {
     return true;
   }
   return (
     getActivePlayer(state).isBot &&
     state.activeTradeOffer === null &&
-    Object.keys(getPendingDiscards(state)).length === 0
+    Object.keys(getPendingDiscards(state)).length === 0 &&
+    Object.keys(getPendingIsletChoices(state)).length === 0
   );
 }
 
@@ -143,6 +169,10 @@ function playBotStep(state: GameState, rng: () => number): GameState {
   const discarder = getNextPendingBotDiscarder(state);
   if (discarder) {
     return respondBotDiscard(state, discarder.id);
+  }
+  const chooser = getNextPendingBotIsletChooser(state);
+  if (chooser) {
+    return respondBotIsletChoice(state, chooser.id);
   }
   const responder = getNextPendingBotTradeResponder(state);
   if (responder) {
@@ -158,7 +188,8 @@ function playBotStep(state: GameState, rng: () => number): GameState {
 
 /**
  * Identifies what the table is waiting for a person to do; null when it is not.
- * Discards after a 7 are timed apart from the turn, which starts afresh after them.
+ * Discards after a 7 and choices from the islets are timed apart from the turn, which
+ * starts afresh after them.
  */
 function getClockKey(state: GameState): string | null {
   if (state.phase === 'GAME_OVER') {
@@ -167,6 +198,10 @@ function getClockKey(state: GameState): string | null {
   const pending = getPendingDiscards(state);
   if (state.players.some((p) => !p.isBot && pending[p.id] !== undefined)) {
     return `discard:${state.turnSequence}`;
+  }
+  const choices = getPendingIsletChoices(state);
+  if (state.players.some((p) => !p.isBot && choices[p.id] !== undefined)) {
+    return `islet:${state.turnSequence}`;
   }
   if (getActivePlayer(state).isBot) {
     return null;
@@ -184,6 +219,13 @@ function playOverdueStep(state: GameState, rng: () => number): GameState {
   const pendingIds = Object.keys(getPendingDiscards(state));
   if (state.phase === 'MOVE_ROBBER' && pendingIds.length > 0) {
     return pendingIds.reduce((current, id) => respondBotDiscard(current, id), state);
+  }
+  if (state.phase === 'CHOOSE_RESOURCE') {
+    let current = state;
+    while (current.phase === 'CHOOSE_RESOURCE') {
+      current = respondBotIsletChoice(current, Object.keys(getPendingIsletChoices(current))[0]);
+    }
+    return current;
   }
   if (state.phase === 'ROLL_DICE') {
     return rollDice(state, rng);
@@ -236,6 +278,7 @@ export class RoomManager {
         p.id === room.hostPlayerId || p.botLevel !== null || (p.ready && p.connected),
       isBot: p.botLevel !== null,
       ...(p.botLevel !== null ? { botLevel: p.botLevel } : {}),
+      ...(room.options.alliances ? { teamId: p.teamId } : {}),
     }));
     return {
       code: room.code,
@@ -280,6 +323,7 @@ export class RoomManager {
       connected: true,
       ready: false,
       botLevel: null,
+      teamId: getSmallerTeam([]),
     };
 
     const room: InternalRoom = {
@@ -371,6 +415,7 @@ export class RoomManager {
       connected: true,
       ready: false,
       botLevel: null,
+      teamId: getSmallerTeam(room.players),
     };
 
     room.players.push(newPlayer);
@@ -408,6 +453,56 @@ export class RoomManager {
       throw new Error('Jugador no encontrado en la sala.');
     }
     player.captainId = captainId;
+    return this.toSnapshot(room);
+  }
+
+  /**
+   * «Alianzas»: changes the team of one's own seat or, for the host, of anyone. Joining a
+   * full team sends one of its bots the other way; without bots the teams are left uneven,
+   * so that two people can swap, and the match cannot start until they match again.
+   */
+  public selectTeam(
+    roomCode: string,
+    requesterPlayerId: string,
+    teamId: TeamId,
+    seatPlayerId: string = requesterPlayerId,
+  ): RoomSnapshot {
+    const room = this.rooms.get(roomCode.toUpperCase());
+    if (!room) {
+      throw new Error('Sala no encontrada.');
+    }
+    if (room.gameState !== null) {
+      throw new Error('No puedes cambiar de equipo con la partida iniciada.');
+    }
+    if (!room.options.alliances) {
+      throw new Error('Esta sala no juega en «Alianzas».');
+    }
+    if (!TEAM_IDS.includes(teamId)) {
+      throw new Error('Equipo no válido.');
+    }
+    const isOwnSeat = seatPlayerId === requesterPlayerId;
+    if (!isOwnSeat && room.hostPlayerId !== requesterPlayerId) {
+      throw new Error('Solo el anfitrión puede cambiar de equipo a los demás.');
+    }
+    const player = room.players.find((p) => p.id === seatPlayerId);
+    if (!player) {
+      throw new Error('Jugador no encontrado en la sala.');
+    }
+    if (player.teamId === teamId) {
+      return this.toSnapshot(room);
+    }
+    const members = room.players.filter((p) => p.teamId === teamId);
+    if (members.length >= room.maxPlayers / 2) {
+      const bot = members.find((p) => p.botLevel !== null);
+      if (bot) {
+        bot.teamId = getOtherTeam(teamId);
+      }
+    }
+    player.teamId = teamId;
+    // Whoever is moved by someone else has to agree again
+    if (!isOwnSeat && player.botLevel === null) {
+      player.ready = false;
+    }
     return this.toSnapshot(room);
   }
 
@@ -493,6 +588,7 @@ export class RoomManager {
       connected: true,
       ready: true,
       botLevel,
+      teamId: getSmallerTeam(room.players),
     });
     return this.toSnapshot(room);
   }
@@ -540,6 +636,16 @@ export class RoomManager {
       throw new Error('Todavía hay navegantes sin confirmar que están listos.');
     }
 
+    const { alliances } = room.options;
+    if (alliances && room.players.length < room.maxPlayers) {
+      throw new Error(
+        `En «Alianzas» hacen falta ${room.maxPlayers} navegantes: cubre los puestos libres con la IA.`,
+      );
+    }
+    if (alliances && !areTeamsEven(room.players)) {
+      throw new Error('Los dos equipos deben tener el mismo número de navegantes.');
+    }
+
     const configs: PlayerConfig[] = room.players.map((p) => ({
       id: p.id,
       name: p.name,
@@ -547,18 +653,21 @@ export class RoomManager {
       isBot: p.botLevel !== null,
       ...(p.botLevel !== null ? { botLevel: p.botLevel } : {}),
       captainId: p.captainId,
+      ...(alliances ? { teamId: p.teamId } : {}),
     }));
 
     const board = generateBoard(
       this.rng,
       room.options.mapMode,
       getBoardSize(configs.length, room.options),
+      room.options.corsairRoutes,
     );
     room.gameState = createGameState(
       board,
       configs,
       room.options.victoryTarget,
       this.rng,
+      room.options.ruleset,
     );
     this.restartClock(room);
 
@@ -591,9 +700,11 @@ export class RoomManager {
 
     // Any player owing cards after a 7 may discard out of turn.
     const isDiscard = action.type === 'discard_resources';
+    // And so may any player collecting from an Islote de Obsidiana.
+    const isIsletChoice = action.type === 'choose_islet_resource';
 
     const active = getActivePlayer(room.gameState);
-    if (!isTradeResponse && !isDiscard && active.id !== playerId) {
+    if (!isTradeResponse && !isDiscard && !isIsletChoice && active.id !== playerId) {
       throw new Error(`No es tu turno (turno de ${active.name}).`);
     }
 
@@ -640,11 +751,35 @@ export class RoomManager {
           action.waivedResource,
         );
         break;
+      case 'move_pirate':
+        nextState = movePirate(
+          room.gameState,
+          action.hexId,
+          action.victimId,
+          this.rng,
+          action.chosenResource,
+        );
+        break;
+      case 'choose_islet_resource':
+        nextState = chooseIsletResource(room.gameState, playerId, action.resource);
+        break;
+      case 'build_ship':
+        nextState = buildShip(room.gameState, action.edgeId);
+        break;
       case 'build_settlement':
         nextState = buildSettlement(room.gameState, action.vertexId);
         break;
       case 'build_city':
-        nextState = buildCity(room.gameState, action.vertexId);
+        nextState = buildCity(
+          room.gameState,
+          action.vertexId,
+          // A guest with a client from before the enclaves has no way to choose one
+          action.enclave ??
+            (hasObsidianRules(room.gameState) &&
+            room.gameState.buildings[action.vertexId]?.ownerId === playerId
+              ? chooseBotEnclave(room.gameState, action.vertexId, playerId)
+              : undefined),
+        );
         break;
       case 'buy_maneuver':
         nextState = buyManeuverCard(room.gameState);

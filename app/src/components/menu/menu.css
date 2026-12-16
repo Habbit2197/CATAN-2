@@ -606,6 +606,33 @@
   grid-template-columns: 1fr;
 }
 
+.crew-teams {
+  display: grid;
+  gap: 10px;
+}
+
+.crew-team {
+  padding: 8px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--team-color) 55%, transparent);
+  background: color-mix(in srgb, var(--team-color) 9%, transparent);
+}
+
+.crew-team h3 {
+  margin: 0 0 6px;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 0.86rem;
+  color: color-mix(in srgb, var(--team-color) 60%, #fff4d8);
+}
+
+.crew-team h3 small {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: #d5c6a3;
+}
+
 .crew-seat {
   min-width: 0;
   min-height: 44px;
@@ -715,6 +742,11 @@
   background: transparent;
   color: #e2c27a;
   cursor: pointer;
+}
+
+.crew-swap:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .menu-field {

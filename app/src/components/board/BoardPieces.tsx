@@ -2,6 +2,7 @@ import { memo } from 'react';
 import { getProbabilityPips, isRedNumber } from '../../core/hexMath.ts';
 import { ResourceIcon } from '../ResourceIcon.tsx';
 import { RESOURCE_META } from '../resourceMeta.ts';
+import type { EnclaveType } from '../../core/types.ts';
 import type { PortGeo } from './boardGeometry.ts';
 
 /**
@@ -40,6 +41,10 @@ export const PieceDefs = memo(function PieceDefs() {
       <linearGradient id="ob-sail-crimson" x1="0" y1="0" x2="1" y2="0">
         <stop offset="0%" stopColor="#c23845" />
         <stop offset="100%" stopColor="#6e1520" />
+      </linearGradient>
+      <linearGradient id="ob-sail-black" x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0%" stopColor="#4a4a58" />
+        <stop offset="100%" stopColor="#14141c" />
       </linearGradient>
       <linearGradient id="ob-canvas" x1="0" y1="0" x2="1" y2="0">
         <stop offset="0%" stopColor="#fbf2dc" />
@@ -296,6 +301,60 @@ export const Road3D = memo(function Road3D({
   );
 });
 
+/** «Rutas y Corsarios»: a small ship with the sail of its owner, sailing along a water edge. */
+export const Ship3D = memo(function Ship3D({
+  x1,
+  y1,
+  x2,
+  y2,
+  color,
+  hexSize,
+  ghost = false,
+}: {
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+  readonly color: string;
+  readonly hexSize: number;
+  readonly ghost?: boolean;
+}) {
+  const k = hexSize / 64;
+  const at = (t: number) => ({ x: x1 + (x2 - x1) * t, y: y1 + (y2 - y1) * t });
+  const from = at(0.14);
+  const to = at(0.86);
+  const wake = (stroke: string, width: number) => (
+    <line
+      x1={from.x}
+      y1={from.y}
+      x2={to.x}
+      y2={to.y}
+      stroke={stroke}
+      strokeWidth={width * k}
+      strokeLinecap="round"
+      strokeDasharray={`${4 * k} ${5 * k}`}
+    />
+  );
+  return (
+    <g pointerEvents="none">
+      {/* Course: keeps the line readable when several ships follow one another */}
+      {wake('#0b0f17', 5.5)}
+      {wake(color, 3.4)}
+      <g transform={`translate(${(x1 + x2) / 2} ${(y1 + y2) / 2}) scale(${k})`}>
+        {!ghost && <PieceShadow k={1} rx={14} ry={5} />}
+        <g className={ghost ? undefined : 'piece-drop'}>
+          <path d="M-12 3H12Q9 10 3 10H-5Q-10 9.500-12 3Z" fill="url(#ob-hull)" stroke="#0b0705" strokeWidth="0.9" />
+          <path d="M-12 3H12L11.300 5H-11.300Z" fill="#8a5a32" />
+          <line x1="-1" y1="3" x2="-1" y2="-16" stroke="#3b2414" strokeWidth="1.6" strokeLinecap="round" />
+          <path d="M0.500 -15Q11 -9 10 0.500H0.500Z" fill={color} stroke="#0b0f17" strokeWidth="0.900" strokeLinejoin="round" />
+          <path d="M-2.500 -13Q-9 -6 -9.500 0.500H-2.500Z" fill={color} stroke="#0b0f17" strokeWidth="0.900" strokeLinejoin="round" />
+          <path d="M-2.500 -13Q-9 -6 -9.500 0.500H-2.500Z" fill="#fff" opacity="0.3" />
+        </g>
+      </g>
+    </g>
+  );
+});
+
 function PieceShadow({ k, rx, ry }: { readonly k: number; readonly rx: number; readonly ry: number }) {
   return (
     <g className="piece-shadow-drop">
@@ -389,8 +448,132 @@ export const City3D = memo(function City3D({
   );
 });
 
-export const Corsair3D = memo(function Corsair3D({ hexSize }: { readonly hexSize: number }) {
+/** Trading hall: a striped awning over the stalls and a gold coin on the roof. */
+function MarketArt({ color }: { readonly color: string }) {
+  return (
+    <>
+      <polygon points="-15,7 1,13 15,6 0,1" fill="#0b0f17" opacity="0.85" />
+      <polygon points="1,11 14,5 14,-4 1,1" fill={color} />
+      <polygon points="1,11 14,5 14,-4 1,1" fill="#000" opacity="0.38" />
+      <polygon points="-13,5 1,11 1,1 -13,-5" fill={color} />
+      {/* Open stall with its goods */}
+      <polygon points="-11,4.800 -1,9 -1,4.500 -11,0.300" fill="#1a0f07" opacity="0.85" />
+      {[['-9', '3.700', '#e0a53a'], ['-6', '5', '#c23845'], ['-3', '6.200', '#5f9e6e']].map(([cx, cy, fill]) => (
+        <circle key={cx} cx={cx} cy={cy} r="1.500" fill={fill} />
+      ))}
+      <rect x="5" y="3.800" width="5" height="3" fill="#ffd98a" opacity="0.85" transform="skewY(-24) translate(0 2.500)" />
+      {/* Roof */}
+      <polygon points="-13,-5 -4,-13 14,-4 1,1" fill={color} />
+      <polygon points="-13,-5 -4,-13 14,-4 1,1" fill="url(#ob-gloss)" />
+      {/* Awning: cream and player stripes */}
+      {[0, 1, 2, 3, 4].map((i) => (
+        <polygon
+          key={i}
+          points="-14.500,-3.500 -11.600,-2.260 -13,2.200 -15.900,1"
+          fill={i % 2 === 0 ? '#fbf2dc' : color}
+          stroke="#0b0f17"
+          strokeWidth="0.400"
+          transform={`translate(${i * 2.9} ${i * 1.24})`}
+        />
+      ))}
+      {/* Coin */}
+      <circle cx="2" cy="-13.500" r="5.600" fill="#7d5f2a" />
+      <circle cx="1.500" cy="-14" r="5.400" fill="#f0c65a" stroke="#0b0f17" strokeWidth="0.800" />
+      <circle cx="1.500" cy="-14" r="3.700" fill="none" stroke="#8d6a1f" strokeWidth="0.800" />
+      <path d="M1.500 -16.200V-11.800 M-0.200 -14.900H3.200" stroke="#8d6a1f" strokeWidth="1.100" strokeLinecap="round" />
+      <path d="M-13 -5 L-4 -13 L14 -4 L14 5 L1 11 L-13 5 Z" fill="none" stroke="#0b0f17" strokeWidth="0.900" strokeLinejoin="round" opacity="0.8" />
+    </>
+  );
+}
+
+/** Two stone towers, a curtain wall with the gate, and the shield of its owner. */
+function FortressArt({ color }: { readonly color: string }) {
+  const tower = (x: number, y: number) => (
+    <g transform={`translate(${x} ${y})`}>
+      <polygon points="-5,4 0,6 0,-14 -5,-16" fill="#b9ab90" />
+      <polygon points="0,6 5,4 5,-16 0,-14" fill="#6f6552" />
+      <path d="M-6 -15V-20L-3.800 -19.200V-17.500L-1.600 -16.700V-18.500L0 -17.900L1.600 -18.500V-16.700L3.800 -17.500V-19.200L6 -20V-15L0 -12.600Z" fill={color} stroke="#0b0f17" strokeWidth="0.700" strokeLinejoin="round" />
+      <path d="M-2.500 -9.500V-6" stroke="#1a0f07" strokeWidth="1.300" strokeLinecap="round" />
+      <path d="M-5 4 0 6 5 4V-15 M-5 4V-15" fill="none" stroke="#0b0f17" strokeWidth="0.800" strokeLinejoin="round" />
+    </g>
+  );
+  return (
+    <>
+      <polygon points="-16,6 0,13 16,6 0,0" fill="#0b0f17" opacity="0.85" />
+      <polygon points="-10,4 0,8 10,4 10,-7 0,-3 -10,-7" fill="#a2947a" stroke="#0b0f17" strokeWidth="0.800" strokeLinejoin="round" />
+      <polygon points="0,8 10,4 10,-7 0,-3" fill="#000" opacity="0.22" />
+      {tower(-10, 3)}
+      {tower(10, 3)}
+      <path d="M-6 -5.500 H6 V1.500 Q6 8 0 11 Q-6 8 -6 1.500 Z" fill={color} stroke="#0b0f17" strokeWidth="1" strokeLinejoin="round" />
+      <path d="M-6 -5.500 H0 V11 Q-6 8 -6 1.500 Z" fill="#fff" opacity="0.2" />
+      <path d="M0 -3.500V8 M-4 0.500H4" stroke="#fbf2dc" strokeWidth="1.500" strokeLinecap="round" />
+    </>
+  );
+}
+
+/** A hull on the slipway, under a wooden crane, beside the shed of the carpenters. */
+function ShipyardArt({ color }: { readonly color: string }) {
+  return (
+    <>
+      <polygon points="-17,6 0,13 17,6 0,0" fill="#0b0f17" opacity="0.85" />
+      {/* Shed */}
+      <polygon points="-14,3 -5,7 -5,-3 -14,-7" fill={color} />
+      <polygon points="-5,7 1,4.500 1,-5.500 -5,-3" fill={color} />
+      <polygon points="-5,7 1,4.500 1,-5.500 -5,-3" fill="#000" opacity="0.38" />
+      <polygon points="-15,-7 -9,-14 -1,-11 -5,-2.800" fill={color} />
+      <polygon points="-15,-7 -9,-14 -1,-11 -5,-2.800" fill="url(#ob-gloss)" />
+      <polygon points="-5,-2.800 -1,-11 2,-5.500" fill={color} />
+      <polygon points="-5,-2.800 -1,-11 2,-5.500" fill="#000" opacity="0.3" />
+      <path d="M-15 -7 L-9 -14 L-1 -11 L2 -5.500 L1 4.500 L-5 7 L-14 3 Z" fill="none" stroke="#0b0f17" strokeWidth="0.900" strokeLinejoin="round" opacity="0.8" />
+      <polygon points="-12,3.800 -8,5.600 -8,0 -12,-1.800" fill="#1a0f07" opacity="0.8" />
+      {/* Crane */}
+      <path d="M11 4V-22 M11 -22L-1 -17 M11 -15L4 -19" stroke="#0b0f17" strokeWidth="3.200" strokeLinecap="round" />
+      <path d="M11 4V-22 M11 -22L-1 -17 M11 -15L4 -19" stroke="#a8743f" strokeWidth="1.800" strokeLinecap="round" />
+      <path d="M0.500 -17.500V-8" stroke="#e9d6a2" strokeWidth="0.700" />
+      {/* Hull on its props */}
+      <path d="M0 8V11.500 M8 8V11.500" stroke="#a8743f" strokeWidth="1.600" strokeLinecap="round" />
+      <path d="M-7 1H17Q14.500 9.500 8 9.500H0Q-5.500 9 -7 1Z" fill="url(#ob-hull)" stroke="#0b0705" strokeWidth="0.900" />
+      <path d="M-7 1H17L16.200 3.600H-6.200Z" fill={color} stroke="#0b0705" strokeWidth="0.500" />
+      <path d="M0 4V9 M4.500 4V9.300 M9 4V9" stroke="#c9a253" strokeWidth="0.700" />
+    </>
+  );
+}
+
+const ENCLAVE_ART = { market: MarketArt, fortress: FortressArt, shipyard: ShipyardArt } as const;
+
+/** Citadel of «Islas de Obsidiana», with the silhouette of its trade. */
+export const Enclave3D = memo(function Enclave3D({
+  enclave,
+  color,
+  hexSize,
+  ghost = false,
+}: {
+  readonly enclave: EnclaveType;
+  readonly color: string;
+  readonly hexSize: number;
+  readonly ghost?: boolean;
+}) {
+  const Art = ENCLAVE_ART[enclave];
+  return (
+    <g pointerEvents="none" transform={`scale(${hexSize / 64})`} data-enclave-piece={enclave}>
+      {!ghost && <PieceShadow k={1} rx={18} ry={6} />}
+      <g className={ghost ? undefined : 'piece-drop'}>
+        <Art color={color} />
+      </g>
+    </g>
+  );
+});
+
+export const Corsair3D = memo(function Corsair3D({
+  hexSize,
+  isPirate = false,
+}: {
+  readonly hexSize: number;
+  /** The Buque Corsario sails under black canvas. */
+  readonly isPirate?: boolean;
+}) {
   const k = hexSize / 60;
+  const sail = isPirate ? 'url(#ob-sail-black)' : 'url(#ob-sail-crimson)';
   return (
     <g pointerEvents="none" transform={`scale(${k})`}>
       <g className="piece-shadow-drop">
@@ -406,9 +589,9 @@ export const Corsair3D = memo(function Corsair3D({ hexSize }: { readonly hexSize
         <line x1="-3" y1="2" x2="-3" y2="-23" stroke="#3b2414" strokeWidth="1.8" strokeLinecap="round" />
         <line x1="8" y1="1.5" x2="8" y2="-15" stroke="#3b2414" strokeWidth="1.4" strokeLinecap="round" />
         {/* Billowing crimson sails: lit left half, shaded right half */}
-        <path d="M-12 -20 Q-3 -23 6 -20 Q8 -12 6 -4 Q-3 -6 -12 -4 Q-14 -12 -12 -20 Z" fill="url(#ob-sail-crimson)" stroke="#2a0a0e" strokeWidth="0.8" />
+        <path d="M-12 -20 Q-3 -23 6 -20 Q8 -12 6 -4 Q-3 -6 -12 -4 Q-14 -12 -12 -20 Z" fill={sail} stroke="#2a0a0e" strokeWidth="0.8" />
         <path d="M-12 -20 Q-9 -12 -12 -4 Q-14 -12 -12 -20 Z" fill="#fff" opacity="0.18" />
-        <path d="M3 -13 Q8 -15 13 -13 Q14 -8 13 -3 Q8 -4 3 -3 Q2 -8 3 -13 Z" fill="url(#ob-sail-crimson)" stroke="#2a0a0e" strokeWidth="0.7" />
+        <path d="M3 -13 Q8 -15 13 -13 Q14 -8 13 -3 Q8 -4 3 -3 Q2 -8 3 -13 Z" fill={sail} stroke="#2a0a0e" strokeWidth="0.7" />
         {/* Skull emblem */}
         <circle cx="-3" cy="-13" r="2.6" fill="#f2e8d2" />
         <circle cx="-3.9" cy="-13.4" r="0.6" fill="#2a0a0e" />

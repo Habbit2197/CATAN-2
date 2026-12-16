@@ -1,5 +1,6 @@
-import { getActivePlayer, getGameSummary } from '../../core/gameEngine.ts';
+import { getActivePlayer, getGameSummary, getTeamStandings, isMatchWinner } from '../../core/gameEngine.ts';
 import type { PlayerGameSummary, VictoryPointBreakdown } from '../../core/gameEngine.ts';
+import { TEAMS } from '../../core/teams.ts';
 import type { GameState, PlayerState } from '../../core/types.ts';
 import { GameIcon } from './GameIcons.tsx';
 import type { GameIconName } from './GameIcons.tsx';
@@ -56,6 +57,11 @@ export function VictoryModal({
     return player ? [{ entry, player }] : [];
   });
 
+  const winningTeam = winner.teamId;
+  const teams = getTeamStandings(state).sort(
+    (a, b) => Number(b.teamId === winningTeam) - Number(a.teamId === winningTeam),
+  );
+
   const totals: readonly {
     readonly label: string;
     readonly value: number;
@@ -84,33 +90,58 @@ export function VictoryModal({
       >
         <div className="victory-scroll">
           <header className="victory-head">
-            <span className="victory-eyebrow">¡Señor del Archipiélago!</span>
-            <h2 id="victory-title">{shortName(winner.name)} gana la partida</h2>
-            <small>Objetivo: {state.victoryTarget} PV</small>
+            <span className="victory-eyebrow">
+              {winningTeam ? '¡Señores del Archipiélago!' : '¡Señor del Archipiélago!'}
+            </span>
+            <h2 id="victory-title">
+              {winningTeam ? `El ${TEAMS[winningTeam].name}` : shortName(winner.name)} gana la partida
+            </h2>
+            <small>
+              Objetivo: {state.victoryTarget} PV{winningTeam && ' entre todo el equipo'}
+            </small>
           </header>
 
-          <ol className="podium" aria-label="Podio">
-            {PODIUM_ORDER.map((index) => {
-              const slot = ranked[index];
-              if (!slot) return null;
-              const { entry, player } = slot;
-              return (
+          {winningTeam ? (
+            <ol className="podium is-teams" aria-label="Clasificación de los equipos">
+              {teams.map(({ teamId, points, players }, index) => (
                 <li
-                  key={player.id}
-                  className={`podium-slot place-${entry.place}`}
-                  style={{ '--chip-color': player.color } as React.CSSProperties}
-                  aria-label={`Puesto ${entry.place}: ${player.name}, ${entry.points.total} puntos de victoria`}
+                  key={teamId}
+                  className={`podium-slot place-${index + 1}`}
+                  style={{ '--chip-color': TEAMS[teamId].color } as React.CSSProperties}
+                  aria-label={`Puesto ${index + 1}: ${TEAMS[teamId].name}, ${points} puntos de victoria`}
                 >
-                  {player.id === winner.id && (
-                    <GameIcon name="trophy" size={24} className="podium-trophy" />
-                  )}
-                  <span className="podium-medal">{entry.points.total}</span>
-                  <strong className="podium-name">{shortName(player.name)}</strong>
-                  <span className="podium-step">{entry.place}º</span>
+                  {index === 0 && <GameIcon name="trophy" size={24} className="podium-trophy" />}
+                  <span className="podium-medal">{points}</span>
+                  <strong className="podium-name">{TEAMS[teamId].name}</strong>
+                  <small className="podium-crew">{players.map((p) => shortName(p.name)).join(', ')}</small>
+                  <span className="podium-step">{index + 1}º</span>
                 </li>
-              );
-            })}
-          </ol>
+              ))}
+            </ol>
+          ) : (
+            <ol className="podium" aria-label="Podio">
+              {PODIUM_ORDER.map((index) => {
+                const slot = ranked[index];
+                if (!slot) return null;
+                const { entry, player } = slot;
+                return (
+                  <li
+                    key={player.id}
+                    className={`podium-slot place-${entry.place}`}
+                    style={{ '--chip-color': player.color } as React.CSSProperties}
+                    aria-label={`Puesto ${entry.place}: ${player.name}, ${entry.points.total} puntos de victoria`}
+                  >
+                    {player.id === winner.id && (
+                      <GameIcon name="trophy" size={24} className="podium-trophy" />
+                    )}
+                    <span className="podium-medal">{entry.points.total}</span>
+                    <strong className="podium-name">{shortName(player.name)}</strong>
+                    <span className="podium-step">{entry.place}º</span>
+                  </li>
+                );
+              })}
+            </ol>
+          )}
 
           <section aria-labelledby="victory-points-title">
             <h3 id="victory-points-title">Puntos de Victoria</h3>
@@ -129,7 +160,7 @@ export function VictoryModal({
               </thead>
               <tbody>
                 {ranked.map(({ entry, player }) => (
-                  <tr key={player.id} className={player.id === winner.id ? 'is-winner' : ''}>
+                  <tr key={player.id} className={isMatchWinner(state, player.id) ? 'is-winner' : ''}>
                     <th scope="row">
                       <PlayerLabel player={player} />
                     </th>
@@ -168,7 +199,7 @@ export function VictoryModal({
               </thead>
               <tbody>
                 {ranked.map(({ entry, player }) => (
-                  <tr key={player.id} className={player.id === winner.id ? 'is-winner' : ''}>
+                  <tr key={player.id} className={isMatchWinner(state, player.id) ? 'is-winner' : ''}>
                     <th scope="row">
                       <PlayerLabel player={player} />
                     </th>

@@ -5,7 +5,14 @@ import { DEFAULT_GAME_OPTIONS } from '../core/gameOptions.ts';
 import type { GameOptions, SeatCount } from '../core/gameOptions.ts';
 import { getReactionText, REACTION_VISIBLE_MS } from '../core/reactions.ts';
 import type { ReactionEvent, ReactionId } from '../core/reactions.ts';
-import type { BotLevel, GameState, ResourceHand, ResourceType } from '../core/types.ts';
+import type {
+  BotLevel,
+  EnclaveType,
+  GameState,
+  ResourceHand,
+  ResourceType,
+  TeamId,
+} from '../core/types.ts';
 
 export type MultiplayerGameAction =
   | { readonly type: 'place_setup_settlement'; readonly vertexId: string }
@@ -27,8 +34,24 @@ export type MultiplayerGameAction =
       readonly edgeId: string;
       readonly waivedResource?: 'wood' | 'brick';
     }
+  /** «Rutas y Corsarios» only, as the other two below. */
+  | { readonly type: 'build_ship'; readonly edgeId: string }
+  /** Instead of 'move_robber', after a 7 or a Vigía. */
+  | {
+      readonly type: 'move_pirate';
+      readonly hexId: string;
+      readonly victimId?: string;
+      readonly chosenResource?: ResourceType;
+    }
+  /** Anyone owed by an Islote de Obsidiana answers, also out of turn. */
+  | { readonly type: 'choose_islet_resource'; readonly resource: ResourceType }
   | { readonly type: 'build_settlement'; readonly vertexId: string }
-  | { readonly type: 'build_city'; readonly vertexId: string }
+  | {
+      readonly type: 'build_city';
+      readonly vertexId: string;
+      /** Required in «Islas de Obsidiana», absent in «Travesía Clásica». */
+      readonly enclave?: EnclaveType;
+    }
   | { readonly type: 'buy_maneuver' }
   | {
       readonly type: 'play_maneuver';
@@ -77,6 +100,8 @@ export interface OnlineRoomPlayer {
   readonly ready?: boolean;
   readonly isBot?: boolean;
   readonly botLevel?: BotLevel;
+  /** Only while the room is set to «Alianzas». */
+  readonly teamId?: TeamId;
 }
 
 export interface OnlineRoomSnapshot {
@@ -447,6 +472,20 @@ export function useMultiplayerGame(serverUrl?: string) {
     [request, setRoom],
   );
 
+  /** «Alianzas»: one's own seat, or any other for the host. */
+  const selectTeam = useCallback(
+    async (teamId: TeamId, seatPlayerId: string) => {
+      setRoom(
+        await request<OnlineRoomSnapshot>(
+          'selectTeam',
+          { teamId, playerId: seatPlayerId },
+          'No se pudo cambiar de equipo.',
+        ),
+      );
+    },
+    [request, setRoom],
+  );
+
   const updateRoomOptions = useCallback(
     async (options: GameOptions) => {
       setRoom(
@@ -553,6 +592,7 @@ export function useMultiplayerGame(serverUrl?: string) {
     createRoom,
     joinRoom,
     selectCaptain,
+    selectTeam,
     updateRoomOptions,
     setReady,
     addBot,

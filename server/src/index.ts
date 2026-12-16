@@ -8,6 +8,7 @@ import type { BotLevel } from '../../app/src/core/types.ts';
 import type {
   ClientGameAction,
   RoomCallbackResult,
+  SelectTeamPayload,
   SendReactionPayload,
   SessionJoinPayload,
 } from './protocol.ts';
@@ -123,6 +124,34 @@ io.on('connection', (socket) => {
         ack?.({
           ok: false,
           error: err instanceof Error ? err.message : 'Error al elegir Capitán.',
+        });
+      }
+    },
+  );
+
+  socket.on(
+    'selectTeam',
+    (
+      payload: SelectTeamPayload,
+      ack?: (res: RoomCallbackResult) => void,
+    ) => {
+      try {
+        const binding = roomManager.getSocketBinding(socket.id);
+        if (!binding) {
+          throw new Error('No perteneces a ninguna sala.');
+        }
+        const snapshot = roomManager.selectTeam(
+          binding.roomCode,
+          binding.playerId,
+          payload.teamId,
+          payload.playerId,
+        );
+        io.to(snapshot.code).emit('roomUpdated', snapshot);
+        ack?.({ ok: true, data: snapshot });
+      } catch (err) {
+        ack?.({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Error al elegir equipo.',
         });
       }
     },

@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
   createEmptyHand,
+  getLegalPirateHexIds,
+  getLegalRoadEdges,
   getLegalSetupRoadEdges,
   getLegalSetupSettlementVertices,
+  getLegalShipEdges,
   getTotalResourceCards,
   TRADE_ACTION_TYPES,
 } from '../../app/src/core/gameEngine.ts';
+import type { GameOptions } from '../../app/src/core/gameOptions.ts';
+import { ENCLAVE_TYPES, getTideStatus, TIDE_TURNS } from '../../app/src/core/obsidianRules.ts';
 import type { GameState, ResourceHand } from '../../app/src/core/types.ts';
 import { REACTION_COOLDOWN_MS, REACTIONS } from '../../app/src/core/reactions.ts';
 import { RoomManager } from './roomManager.ts';
@@ -752,5 +757,451 @@ describe('Gran Flota rooms', () => {
     expect(state.phase).toBe('GAME_OVER');
     expect(builders.size).toBe(6);
     expect(manager.getAutomationDelay(code)).toBeNull();
+  });
+});
+
+describe('Rutas y Corsarios rooms', () => {
+  /** Two people and a bot past the opening, with the state that the server keeps at hand. */
+  function startVoyage(seed: number, options: Parameters<RoomManager['updateRoomOptions']>[2] = {}) {
+    const timed = createTimedManager(seed);
+    const { manager, runNext } = timed;
+    const { code } = manager.createRoom('sock-1', 'Elena', 3, 'merchant', {
+      corsairRoutes: true,
+      turnLimitSeconds: 60,
+      ...options,
+    }).room;
+    manager.joinRoom('sock-2', code, 'Mateo');
+    manager.setReady(code, 'p2', true);
+    manager.addBot(code, 'p1', 'navigator');
+    let state = manager.startGame(code, 'p1').stateBySocketId.get('sock-1')!;
+    while (state.phase !== 'ROLL_DICE') state = runNext(code)!.stateBySocketId.get('sock-1')!;
+    const room = (manager as unknown as { rooms: Map<string, { gameState: GameState }> }).rooms.get(code)!;
+    return {
+      ...timed,
+      code,
+      room,
+      patch: (patch: Partial<GameState>) => {
+        room.gameState = { ...room.gameState, ...patch };
+        return room.gameState;
+      },
+    };
+  }
+
+  const rich = (state: GameState, playerId: string, hand: Partial<ResourceHand>) =>
+    state.players.map((p) => (p.id === playerId ? { ...p, resources: { ...createEmptyHand(), ...hand } } : p));
+
+  it('lets the host choose the expansion, which deals its own archipelago', () => {
+    const { manager } = createTimedManager(61);
+    const { room } = manager.createRoom('sock-1', 'Elena', 4, undefined, { mapMode: 'fog' });
+    expect(room.options.corsairRoutes).toBeUndefined();
+    const chosen = manager.updateRoomOptions(room.code, 'p1', { corsairRoutes: true });
+    expect(chosen.options).toMatchObject({ corsairRoutes: true, mapMode: 'balanced' });
+    manager.joinRoom('sock-2', room.code, 'Mateo');
+    expect(() => manager.updateRoomOptions(room.code, 'p2', { corsairRoutes: false })).toThrow('anfitrión');
+    manager.setReady(room.code, 'p2', true);
+    const { board } = manager.startGame(room.code, 'p1').stateBySocketId.get('sock-2')!;
+    expect([board.isArchipelago, board.hexes.length]).toEqual([true, 37]);
+    expect(board.hexes.filter((h) => h.isObsidianIslet)).toHaveLength(2);
+
+    const six = manager.createRoom('sock-3', 'Sofía', 6, undefined, { corsairRoutes: true }).room;
+    for (let i = 0; i < 5; i++) manager.addBot(six.code, 'p1', 'navigator');
+    const large = manager.startGame(six.code, 'p1').stateBySocketId.get('sock-3')!;
+    expect(large.board.hexes).toHaveLength(61);
+  });
+
+  it('launches ships for the active player only and shows them to everyone', () => {
+    const { manager, code, room, patch } = startVoyage(62);
+    let state = patch({ phase: 'MAIN_ACTION', players: rich(room.gameState, 'p1', { wood: 2, sheep: 1 }) });
+    const coast = state.board.vertices.find(
+      (v) =>
+        v.adjacentHexIds.some((id) => state.board.hexesById[id].isSea && id !== state.board.pirateHexId) &&
+        v.adjacentHexIds.some((id) => !state.board.hexesById[id].isSea),
+    )!;
+    state = patch({ buildings: { [coast.id]: { ownerId: 'p1', type: 'settlement' } }, roads: {} });
+    const edgeId = getLegalShipEdges(state)[0];
+    expect(() => manager.handlePlayerAction(code, 'p2', { type: 'build_ship', edgeId })).toThrow('No es tu turno');
+    const built = manager.handlePlayerAction(code, 'p1', { type: 'build_ship', edgeId });
+    expect(built.stateBySocketId.get('sock-2')!.ships).toEqual({ [edgeId]: 'p1' });
+    expect(built.stateBySocketId.get('sock-1')!.players[0].resources).toEqual({ ...createEmptyHand(), wood: 1 });
+    expect(() => manager.handlePlayerAction(code, 'p1', { type: 'build_ship', edgeId })).toThrow();
+  });
+
+  it('moves the Buque Corsario instead of the corsair and hides what it steals', () => {
+    const { manager, code, room, patch } = startVoyage(63);
+    patch({ phase: 'MOVE_ROBBER', pendingDiscards: {}, players: rich(room.gameState, 'p2', { ore: 1 }) });
+    const hexId = getLegalPirateHexIds(room.gameState)[0];
+    patch({ ships: { [room.gameState.board.hexesById[hexId].edgeIds[0]]: 'p2' } });
+    expect(() => manager.handlePlayerAction(code, 'p1', { type: 'move_robber', hexId })).toThrow('Buque Corsario');
+    const robberHexId = room.gameState.board.robberHexId;
+    const moved = manager.handlePlayerAction(code, 'p1', { type: 'move_pirate', hexId });
+    const seen = moved.stateBySocketId.get('sock-2')!;
+    expect([seen.phase, seen.board.pirateHexId, seen.board.robberHexId]).toEqual(['MAIN_ACTION', hexId, robberHexId]);
+    expect(seen.lastSteal).toMatchObject({ thiefId: 'p1', victimId: 'p2', resource: 'ore' });
+  });
+
+  it('collects the islet choices out of turn, and chooses for whoever runs out of time', () => {
+    const { manager, code, runNext, patch } = startVoyage(64);
+    const pending = () =>
+      patch({ phase: 'CHOOSE_RESOURCE', activePlayerIndex: 0, pendingIsletChoices: { p1: 1, p2: 1, p3: 1 } });
+    const before = pending().players[1].resources.ore;
+    const chosen = manager.handlePlayerAction(code, 'p2', { type: 'choose_islet_resource', resource: 'ore' });
+    expect(chosen.stateBySocketId.get('sock-2')!.players[1].resources.ore).toBe(before + 1);
+    expect(chosen.snapshot.turnRemainingMs).toBe(60_000);
+    expect(() =>
+      manager.handlePlayerAction(code, 'p2', { type: 'choose_islet_resource', resource: 'ore' }),
+    ).toThrow();
+    expect(() => manager.handlePlayerAction(code, 'p1', { type: 'end_turn' })).toThrow();
+
+    // The bot answers by itself; the person, when the clock does it for them
+    expect(runNext(code)!.stateBySocketId.get('sock-1')!.pendingIsletChoices).toEqual({ p1: 1 });
+    expect(manager.getAutomationDelay(code)).toBeGreaterThan(50_000);
+    const after = runNext(code)!;
+    expect(after.stateBySocketId.get('sock-1')!.phase).toBe('MAIN_ACTION');
+    expect(after.snapshot.turnRemainingMs).toBe(60_000);
+  });
+
+  it('plays whole matches with bots and two idle people', () => {
+    let ships = 0;
+    for (let seed = 71; seed <= 80; seed++) {
+      const { manager, code, runNext, room } = startVoyage(seed, { victoryTarget: 8 });
+      for (let i = 0; i < 8000 && room.gameState.phase !== 'GAME_OVER'; i++) {
+        expect(runNext(code)).not.toBeNull();
+      }
+      expect(room.gameState.phase).toBe('GAME_OVER');
+      expect(manager.getAutomationDelay(code)).toBeNull();
+      ships += Object.keys(room.gameState.ships ?? {}).length;
+    }
+    expect(ships).toBeGreaterThan(0);
+  });
+});
+
+describe('Alianzas rooms', () => {
+  const ALLIED = { alliances: true, turnLimitSeconds: 60 } as const;
+  const teamsOf = (room: { readonly players: readonly { readonly id: string; readonly teamId?: string }[] }) =>
+    Object.fromEntries(room.players.map((p) => [p.id, p.teamId]));
+
+  /** A full room of people past the opening, on the turn of p1, with the state at hand. */
+  function startAlliance(seed: number, size: 4 | 6) {
+    const timed = createTimedManager(seed);
+    const { manager, runNext } = timed;
+    const { code } = manager.createRoom('sock-1', 'Elena', size, 'merchant', ALLIED).room;
+    for (let seat = 2; seat <= size; seat++) {
+      manager.joinRoom(`sock-${seat}`, code, `Navegante ${seat}`);
+      manager.setReady(code, `p${seat}`, true);
+    }
+    let state = manager.startGame(code, 'p1').stateBySocketId.get('sock-1')!;
+    while (state.phase !== 'ROLL_DICE') state = runNext(code)!.stateBySocketId.get('sock-1')!;
+    const room = (manager as unknown as { rooms: Map<string, { gameState: GameState }> }).rooms.get(code)!;
+    const patch = (next: Partial<GameState>) => {
+      room.gameState = { ...room.gameState, ...next };
+      return room.gameState;
+    };
+    return { ...timed, code, room, patch };
+  }
+
+  it('deals the teams in joining order and shows them only in this mode', () => {
+    const { manager } = createTimedManager(81);
+    const { code } = manager.createRoom('sock-1', 'Elena', 4).room;
+    manager.joinRoom('sock-2', code, 'Mateo');
+    const off = manager.addBot(code, 'p1', 'navigator');
+    expect(off.options.alliances).toBeUndefined();
+    expect(off.players.some((p) => 'teamId' in p)).toBe(false);
+
+    const on = manager.updateRoomOptions(code, 'p1', { alliances: true });
+    expect(on.options.alliances).toBe(true);
+    expect(teamsOf(on)).toEqual({ p1: 'amber', p2: 'obsidian', p3: 'amber' });
+    expect(teamsOf(manager.addBot(code, 'p1', 'navigator')).p4).toBe('obsidian');
+  });
+
+  it('is only for rooms of four or six', () => {
+    const { manager } = createTimedManager(82);
+    expect(manager.createRoom('sock-3', 'A', 3, undefined, ALLIED).room.options.alliances).toBeUndefined();
+    const five = manager.createRoom('sock-5', 'B', 5, undefined, ALLIED).room;
+    expect(five.options.alliances).toBeUndefined();
+    expect(manager.updateRoomOptions(five.code, 'p1', { alliances: true }).options.alliances).toBeUndefined();
+    const six = manager.createRoom('sock-6', 'C', 6, undefined, ALLIED).room;
+    expect(six.options).toMatchObject({ alliances: true, grandFleet: true });
+  });
+
+  it('lets everyone choose a team, the host arrange them all, and starts with even teams', () => {
+    const { manager } = createTimedManager(83);
+    const { code } = manager.createRoom('sock-1', 'Elena', 4, undefined, ALLIED).room;
+    manager.joinRoom('sock-2', code, 'Mateo');
+    manager.setReady(code, 'p2', true);
+    expect(() => manager.startGame(code, 'p1')).toThrow('hacen falta 4 navegantes');
+    manager.addBot(code, 'p1', 'navigator');
+    manager.joinRoom('sock-4', code, 'Lucas');
+    manager.setReady(code, 'p4', true);
+
+    // Joining the full Ámbar sends its bot the other way
+    const swapped = manager.selectTeam(code, 'p2', 'amber');
+    expect(teamsOf(swapped)).toEqual({ p1: 'amber', p2: 'amber', p3: 'obsidian', p4: 'obsidian' });
+    expect(swapped.players.find((p) => p.id === 'p2')?.ready).toBe(true);
+
+    // Without a bot to move, the teams wait for somebody else to change
+    expect(teamsOf(manager.selectTeam(code, 'p4', 'amber'))).toMatchObject({ p1: 'amber', p2: 'amber', p4: 'amber' });
+    expect(() => manager.startGame(code, 'p1')).toThrow('mismo número');
+    expect(() => manager.selectTeam(code, 'p4', 'obsidian', 'p2')).toThrow('anfitrión');
+    const moved = manager.selectTeam(code, 'p1', 'obsidian', 'p2');
+    expect(moved.players.find((p) => p.id === 'p2')).toMatchObject({ teamId: 'obsidian', ready: false });
+    expect(() => manager.selectTeam(code, 'p2', 'pirates' as 'amber')).toThrow('no válido');
+    expect(() => manager.selectTeam(code, 'p1', 'amber', 'p9')).toThrow('no encontrado');
+
+    manager.setReady(code, 'p2', true);
+    const { players } = manager.startGame(code, 'p1').stateBySocketId.get('sock-2')!;
+    expect(players.map((p) => [p.id, p.teamId])).toEqual([
+      ['p1', 'amber'],
+      ['p2', 'obsidian'],
+      ['p4', 'amber'],
+      ['p3', 'obsidian'],
+    ]);
+    expect(() => manager.selectTeam(code, 'p2', 'amber')).toThrow('iniciada');
+    const classic = manager.createRoom('sock-9', 'Ana', 4).room;
+    expect(() => manager.selectTeam(classic.code, 'p1', 'obsidian')).toThrow('Alianzas');
+  });
+
+  it.each([
+    { size: 4, target: 16 },
+    { size: 6, target: 22 },
+  ] as const)('hands gifts to an ally and adds up the points with $size people', ({ size, target }) => {
+    const { manager, code, room, patch } = startAlliance(84 + size, size);
+    expect(room.gameState.victoryTarget).toBe(target);
+    const give = (toPlayerId: string | null) =>
+      manager.handlePlayerAction(code, 'p1', {
+        type: TRADE_ACTION_TYPES.PROPOSE,
+        toPlayerId,
+        offering: { ...createEmptyHand(), wood: 1 },
+        requesting: createEmptyHand(),
+      });
+    const before = patch({
+      phase: 'MAIN_ACTION',
+      players: room.gameState.players.map((p) => ({
+        ...p,
+        resources: { ...createEmptyHand(), ...(p.id === 'p1' ? { wood: 1, wheat: 2, ore: 3 } : {}) },
+      })),
+    });
+    expect(() => give('p2')).toThrow();
+    expect(() => give(null)).toThrow();
+    const given = give('p3');
+    const seen = given.stateBySocketId.get('sock-3')!;
+    expect(seen.players.find((p) => p.id === 'p3')!.resources.wood).toBe(1);
+    expect(seen.activeTradeOffer).toBeNull();
+    expect(seen.lastGift).toMatchObject({ fromPlayerId: 'p1', toPlayerId: 'p3' });
+    // Allies do not see each other's hands
+    expect(getTotalResourceCards(seen.players.find((p) => p.id === 'p1')!.resources)).toBe(0);
+
+    const missing = target - 1 - (size === 6 ? 14 : 8);
+    patch({
+      players: room.gameState.players.map((p) =>
+        p.id === 'p1' ? { ...p, victoryPoints: missing } : p.teamId === 'amber' ? { ...p, victoryPoints: size === 6 ? 7 : 8 } : p,
+      ),
+    });
+    const vertexId = Object.entries(before.buildings).find(([, b]) => b.ownerId === 'p1')![0];
+    const won = manager.handlePlayerAction(code, 'p1', { type: 'build_city', vertexId });
+    for (const state of won.stateBySocketId.values()) {
+      expect([state.phase, state.winnerTeamId]).toEqual(['GAME_OVER', 'amber']);
+    }
+    expect(manager.getAutomationDelay(code)).toBeNull();
+  });
+
+  it('plays whole 2v2 and 3v3 matches of one idle person and bots, without robbing allies', () => {
+    for (const size of [4, 6] as const) {
+      for (let seed = 91; seed <= 95; seed++) {
+        const { manager, runNext } = createTimedManager(seed);
+        const { code } = manager.createRoom('sock-1', 'Elena', size, undefined, ALLIED).room;
+        for (let i = 1; i < size; i++) manager.addBot(code, 'p1', 'navigator');
+        let state = manager.startGame(code, 'p1').stateBySocketId.get('sock-1')!;
+        const teams = teamsOf(state);
+        for (let i = 0; i < 20_000 && state.phase !== 'GAME_OVER'; i++) {
+          state = runNext(code)!.stateBySocketId.get('sock-1')!;
+          const steal = state.lastSteal;
+          if (steal) expect(teams[steal.thiefId]).not.toBe(teams[steal.victimId]);
+        }
+        expect(state.phase).toBe('GAME_OVER');
+        const points = state.players
+          .filter((p) => p.teamId === state.winnerTeamId)
+          .reduce((sum, p) => sum + p.victoryPoints, 0);
+        expect(points).toBeGreaterThanOrEqual(size === 4 ? 16 : 22);
+      }
+    }
+  });
+});
+
+describe('Islas de Obsidiana rooms', () => {
+  const OBSIDIAN = { ruleset: 'obsidian', turnLimitSeconds: 60 } as const;
+
+  /** Two people past the opening, on the turn of p1, with the state at hand. */
+  function startRoom(seed: number, options: Partial<GameOptions> = OBSIDIAN) {
+    const timed = createTimedManager(seed);
+    const { manager, runNext } = timed;
+    const { code } = manager.createRoom('sock-1', 'Elena', 3, 'merchant', options).room;
+    manager.joinRoom('sock-2', code, 'Mateo');
+    manager.setReady(code, 'p2', true);
+    let state = manager.startGame(code, 'p1').stateBySocketId.get('sock-1')!;
+    while (state.phase !== 'ROLL_DICE') state = runNext(code)!.stateBySocketId.get('sock-1')!;
+    const room = (manager as unknown as { rooms: Map<string, { gameState: GameState }> }).rooms.get(code)!;
+    const give = (playerId: string, cards: Partial<ResourceHand>, patch: Partial<GameState> = {}) => {
+      room.gameState = {
+        ...room.gameState,
+        phase: 'MAIN_ACTION',
+        ...patch,
+        players: room.gameState.players.map((p) =>
+          p.id === playerId ? { ...p, resources: hand(cards) } : p,
+        ),
+      };
+    };
+    const portOf = (playerId: string) =>
+      Object.entries(room.gameState.buildings).find(
+        ([, b]) => b.ownerId === playerId && b.type === 'settlement',
+      )![0];
+    return { ...timed, code, room, give, portOf };
+  }
+
+  it('syncs the ruleset, and leaves rooms of older clients with the classic rules', () => {
+    const { manager } = createTimedManager(91);
+    const old = manager.createRoom('sock-0', 'Ana', 3).room;
+    expect(old.options.ruleset).toBeUndefined();
+
+    const { code, options } = manager.createRoom('sock-1', 'Elena', 3, undefined, OBSIDIAN).room;
+    expect(options).toMatchObject(OBSIDIAN);
+    expect(manager.joinRoom('sock-2', code, 'Mateo').room.options.ruleset).toBe('obsidian');
+    expect(() => manager.updateRoomOptions(code, 'p2', { ruleset: 'classic' })).toThrow();
+    // Changing something else keeps it
+    expect(manager.updateRoomOptions(code, 'p1', { victoryTarget: 8 }).options.ruleset).toBe('obsidian');
+    expect(manager.updateRoomOptions(code, 'p1', { ruleset: 'classic' }).options.ruleset).toBeUndefined();
+
+    manager.setReady(code, 'p2', true);
+    const state = manager.startGame(code, 'p1').stateBySocketId.get('sock-2')!;
+    expect(getTideStatus(state)).toBeNull();
+  });
+
+  it('builds each enclave for everybody to see, with its effects enforced', () => {
+    for (const enclave of ENCLAVE_TYPES) {
+      const { manager, code, room, give, portOf } = startRoom(92);
+      give('p1', { wheat: 2, ore: 3 });
+      const vertexId = portOf('p1');
+      expect(() =>
+        manager.handlePlayerAction(code, 'p2', { type: 'build_city', vertexId: portOf('p2'), enclave }),
+      ).toThrow('No es tu turno');
+      expect(() =>
+        manager.handlePlayerAction(code, 'p1', { type: 'build_city', vertexId, enclave: 'palace' as never }),
+      ).toThrow('Elige entre');
+      const { stateBySocketId } = manager.handlePlayerAction(code, 'p1', {
+        type: 'build_city',
+        vertexId,
+        enclave,
+      });
+      for (const socket of ['sock-1', 'sock-2']) {
+        expect(stateBySocketId.get(socket)!.buildings[vertexId]).toEqual({
+          ownerId: 'p1',
+          type: 'city',
+          enclave,
+        });
+      }
+
+      if (enclave === 'market') {
+        // El Mercader trades at 3:1, so his Lonja makes it 2:1
+        give('p1', { wood: 2 });
+        const traded = manager.handlePlayerAction(code, 'p1', {
+          type: 'trade_bank',
+          giveResource: 'wood',
+          receiveResource: 'ore',
+        });
+        expect(traded.stateBySocketId.get('sock-1')!.players[0].resources).toEqual(hand({ ore: 1 }));
+      } else if (enclave === 'shipyard') {
+        give('p1', { brick: 1 });
+        const [edgeId] = getLegalRoadEdges(room.gameState);
+        const built = manager.handlePlayerAction(code, 'p1', { type: 'build_road', edgeId });
+        expect(built.stateBySocketId.get('sock-1')!.roads[edgeId]).toBe('p1');
+      } else {
+        give('p1', { wood: 1 }, { phase: 'MOVE_ROBBER' });
+        const sheltered = room.gameState.board.verticesById[vertexId].adjacentHexIds.find(
+          (id) => id !== room.gameState.board.robberHexId,
+        )!;
+        expect(() =>
+          manager.handlePlayerAction(code, 'p1', { type: 'move_robber', hexId: sheltered }),
+        ).toThrow('Una Fortaleza Costera protege');
+      }
+    }
+  });
+
+  it('chooses for clients that cannot, and takes no enclave in «Travesía Clásica»', () => {
+    const modern = startRoom(93);
+    modern.give('p1', { wheat: 2, ore: 3 });
+    const vertexId = modern.portOf('p1');
+    modern.manager.handlePlayerAction(modern.code, 'p1', { type: 'build_city', vertexId });
+    expect(ENCLAVE_TYPES).toContain(modern.room.gameState.buildings[vertexId].enclave);
+    expect(() =>
+      modern.manager.handlePlayerAction(modern.code, 'p1', { type: 'build_city', vertexId: 'nowhere' }),
+    ).toThrow();
+
+    const classic = startRoom(93, { turnLimitSeconds: 60 });
+    classic.give('p1', { wheat: 2, ore: 3 });
+    const port = classic.portOf('p1');
+    expect(() =>
+      classic.manager.handlePlayerAction(classic.code, 'p1', {
+        type: 'build_city',
+        vertexId: port,
+        enclave: 'market',
+      }),
+    ).toThrow('Travesía Clásica');
+    classic.manager.handlePlayerAction(classic.code, 'p1', { type: 'build_city', vertexId: port });
+    expect(classic.room.gameState.buildings[port]).toEqual({ ownerId: 'p1', type: 'city' });
+  });
+
+  it('turns the tide for the whole table at once and applies it', () => {
+    const { manager, code, room, give } = startRoom(94);
+    const seen: string[] = [];
+    for (let turn = 1; turn <= 4 * TIDE_TURNS; turn++) {
+      const playerId = turn % 2 === 1 ? 'p1' : 'p2';
+      give(playerId, {});
+      expect(room.gameState.turnSequence).toBe(turn);
+      const { stateBySocketId } = manager.handlePlayerAction(code, playerId, { type: 'end_turn' });
+      const [mine, theirs] = ['sock-1', 'sock-2'].map((id) => getTideStatus(stateBySocketId.get(id)!)!);
+      expect(mine).toEqual(theirs);
+      if (mine.turnsLeft === TIDE_TURNS) {
+        seen.push(mine.current);
+        expect(stateBySocketId.get('sock-2')!.logs[0].message).toMatch(/^Cambia la marea/);
+      }
+      if (turn === TIDE_TURNS) {
+        // Trade winds have just risen on the turn of p1
+        give('p1', { brick: 1 });
+        const [edgeId] = getLegalRoadEdges(room.gameState);
+        manager.handlePlayerAction(code, 'p1', { type: 'build_road', edgeId });
+        expect(room.gameState.players[0].resources).toEqual(hand({}));
+      }
+      if (mine.current === 'blockade' && mine.turnsLeft === TIDE_TURNS) {
+        // A blockade makes the 3:1 of El Mercader a 4:1
+        give('p1', { wood: 3 }, {
+          board: { ...room.gameState.board, ports: [] },
+        });
+        const trade = { type: 'trade_bank', giveResource: 'wood', receiveResource: 'ore' } as const;
+        expect(() => manager.handlePlayerAction(code, 'p1', trade)).toThrow('Necesitas 4');
+      }
+    }
+    expect(seen).toEqual(['trade_winds', 'volcanic_fever', 'blockade', 'calm']);
+  });
+
+  it('plays whole matches of one idle person and bots, also with teams and ships', { timeout: 60_000 }, () => {
+    const variants: readonly Partial<GameOptions>[] = [
+      {},
+      { mapMode: 'fog' },
+      { corsairRoutes: true },
+      { alliances: true },
+      { alliances: true, corsairRoutes: true },
+    ];
+    for (const [index, variant] of variants.entries()) {
+      const { manager, runNext } = createTimedManager(950 + index);
+      const { code } = manager.createRoom('sock-1', 'Elena', 4, undefined, { ...OBSIDIAN, ...variant }).room;
+      for (let i = 0; i < 3; i++) manager.addBot(code, 'p1', 'navigator');
+      let state = manager.startGame(code, 'p1').stateBySocketId.get('sock-1')!;
+      for (let i = 0; i < 20_000 && state.phase !== 'GAME_OVER'; i++) {
+        state = runNext(code)!.stateBySocketId.get('sock-1')!;
+      }
+      expect(state.phase).toBe('GAME_OVER');
+      const citadels = Object.values(state.buildings).filter((b) => b.type === 'city');
+      expect(citadels.length).toBeGreaterThan(0);
+      expect(citadels.every((b) => b.enclave && ENCLAVE_TYPES.includes(b.enclave))).toBe(true);
+    }
   });
 });
