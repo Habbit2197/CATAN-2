@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { ObsidianStone } from './KharosMark.tsx';
 
 const PLAY_MS = 2500;
 const LEAVE_MS = 420;
@@ -29,7 +30,7 @@ export function IntroSplash({ onDone }: { readonly onDone: () => void }) {
       type="button"
       className={`intro-splash ${isLeaving ? 'is-leaving' : ''}`}
       onClick={() => setIsLeaving(true)}
-      aria-label="Islas de Obsidiana. Saltar introducción"
+      aria-label="Kharos: Islas de Obsidiana. Saltar introducción"
     >
       <svg viewBox="-160 -160 320 320" className="intro-chart" aria-hidden="true">
         <g className="intro-rhumbs" stroke="#e9d9ad" strokeWidth="0.6">
@@ -68,19 +69,17 @@ export function IntroSplash({ onDone }: { readonly onDone: () => void }) {
           ))}
         </g>
 
-        {/* Faceted obsidian hexagon */}
-        <g className="intro-shard" stroke="#e2c27a" strokeWidth="1.2" strokeLinejoin="round">
-          <polygon points="0,-46 40,-23 40,23 0,46 -40,23 -40,-23" fill="#15121c" />
-          <polygon points="0,-46 40,-23 10,-8 -12,-14" fill="#3a3350" />
-          <polygon points="-40,-23 0,-46 -12,-14" fill="#5a5075" />
-          <polygon points="40,-23 40,23 10,-8" fill="#231e33" />
-          <polygon points="-40,-23 -12,-14 -16,14 -40,23" fill="#2c2640" />
-          <polygon points="10,-8 40,23 0,46 -16,14" fill="#1b1728" />
-          <polygon points="-12,-14 10,-8 -16,14" fill="#7a6e9c" />
+        {/* The animation moves the outer group, and the inner one sets the size */}
+        <g className="intro-shard">
+          <g transform="scale(0.54)">
+            <ObsidianStone />
+          </g>
         </g>
       </svg>
 
-      <span className="intro-title">Islas de Obsidiana</span>
+      <span className="intro-title">
+        Kharos<small>Islas de Obsidiana</small>
+      </span>
       <span className="intro-hint">Toca para zarpar</span>
     </button>
   );

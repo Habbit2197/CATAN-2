@@ -42,6 +42,10 @@ export function setAmbience(next: Ambience): void {
   for (const listener of listeners) listener();
 }
 
+export function getAmbience(): Ambience {
+  return current;
+}
+
 export function useAmbience(): Ambience {
   return useSyncExternalStore(
     (listener) => {

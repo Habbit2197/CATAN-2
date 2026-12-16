@@ -21,6 +21,7 @@ import {
 } from '../../core/teams.ts';
 import type { BotLevel, PlayerConfig, TeamId } from '../../core/types.ts';
 import type { useMultiplayerGame } from '../../hooks/useMultiplayerGame.ts';
+import { readNavigatorProfile } from '../../utils/navigatorProfile.ts';
 import { applyUpdate, useHasNetwork, useUpdateReady } from '../../utils/pwa.ts';
 import { playUiTap } from '../../utils/soundEffects.ts';
 import { CaptainEmblem } from '../CaptainEmblem.tsx';
@@ -32,6 +33,7 @@ import { CampaignModal, HowToPlayModal, LazyPanel, MedalsModal } from '../lazyPa
 import { CaptainPicker } from './CaptainPicker.tsx';
 import { ConnectionStatus } from './ConnectionStatus.tsx';
 import { InviteButton } from './InviteButton.tsx';
+import { KharosMark } from './KharosMark.tsx';
 import { MenuBackdrop } from './MenuBackdrop.tsx';
 import { PlayerStatsStrip } from './PlayerStatsStrip.tsx';
 import './menu.css';
@@ -234,6 +236,8 @@ function LocalSetup({
   const [crew, setCrew] = useState(() =>
     SEAT_PRESETS.map((preset, idx) => ({
       ...preset,
+      // The first seat against the AI is whoever owns this device
+      name: (vsBots && idx === 0 && readNavigatorProfile().name) || preset.name,
       // People start from captains that nobody has to unlock
       captainId: vsBots
         ? CAPTAIN_ORDER[idx % CAPTAIN_ORDER.length]
@@ -368,7 +372,9 @@ function OnlineSetup({
   const [tab, setTab] = useState<'create' | 'join'>(inviteCode ? 'join' : 'create');
   const [seats, setSeats] = useState<SeatCount>(4);
   const [options, setOptions] = useState<GameOptions>(NEW_MATCH_OPTIONS);
-  const [name, setName] = useState(inviteCode ? '' : SEAT_PRESETS[0].name);
+  const [name, setName] = useState(
+    () => readNavigatorProfile().name || (inviteCode ? '' : SEAT_PRESETS[0].name),
+  );
   const [captainId, setCaptainId] = useState<CaptainId>(CAPTAIN_ORDER[0]);
   const [code, setCode] = useState(inviteCode ?? '');
   const canJoin = !mp.connecting && code.trim().length === 4;
@@ -706,7 +712,7 @@ export function StartScreen({
   const isUpdateReady = useUpdateReady();
   const [view, setView] = useState<View>(inviteCode ? 'online' : 'menu');
   const [isGuideOpen, setIsGuideOpen] = useState(false);
-  const [isMedalsOpen, setIsMedalsOpen] = useState(false);
+  const [isTrophiesOpen, setIsTrophiesOpen] = useState(false);
   const [isCampaignOpen, setIsCampaignOpen] = useState(campaignCaptainId !== null);
 
   const go = (next: View) => {
@@ -745,7 +751,10 @@ export function StartScreen({
       <div className="main-menu">
         <div className="menu-sound">{sound}</div>
         <h1 className="menu-title">
-          Islas de <span>Obsidiana</span>
+          <KharosMark size={84} className="menu-mark" />
+          <span>Kharos</span>
+          <span className="sr-only">: </span>
+          <small>Islas de Obsidiana</small>
         </h1>
         <nav className="brass-panel menu-panel" aria-label="Menú principal">
           {mp.savedSession && (
@@ -830,7 +839,7 @@ export function StartScreen({
               {mp.error}
             </div>
           )}
-          <PlayerStatsStrip onOpenMedals={() => setIsMedalsOpen(true)} />
+          <PlayerStatsStrip key={`${isTrophiesOpen}`} onOpenTrophies={() => setIsTrophiesOpen(true)} />
         </nav>
       </div>
     );
@@ -854,9 +863,9 @@ export function StartScreen({
           />
         </LazyPanel>
       )}
-      {isMedalsOpen && (
+      {isTrophiesOpen && (
         <LazyPanel>
-          <MedalsModal onClose={() => setIsMedalsOpen(false)} />
+          <MedalsModal onClose={() => setIsTrophiesOpen(false)} />
         </LazyPanel>
       )}
     </div>

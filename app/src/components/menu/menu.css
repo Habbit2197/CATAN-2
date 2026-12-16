@@ -255,10 +255,29 @@
   text-shadow: 0 2px 0 #1d140d, 0 0 18px rgba(8, 20, 30, 0.95), 0 0 40px rgba(8, 20, 30, 0.8);
 }
 
-.menu-title span {
+.menu-title > span:not(.sr-only) {
   display: block;
   font-size: clamp(3.4rem, 17.5vw, 4.8rem);
   font-weight: 700;
+  line-height: 0.82;
+}
+
+.menu-title small {
+  display: block;
+  margin-top: 10px;
+  font-size: 1.7rem;
+}
+
+/* Only where the menu leaves room for it */
+.menu-mark {
+  display: none;
+}
+
+@media (min-width: 760px) and (min-height: 860px) {
+  .menu-mark {
+    display: block;
+    margin: 0 auto 14px;
+  }
 }
 
 .menu-panel {
@@ -360,21 +379,316 @@
   font-size: 1.15rem;
 }
 
-.medals-btn {
+.navigator-btn {
   appearance: none;
   width: 100%;
-  min-height: 44px;
+  min-height: 58px;
   display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 6px;
+  border: 0;
+  border-top: 1px solid rgba(201, 162, 83, 0.5);
+  background: transparent;
+  color: var(--parchment);
+  text-align: left;
+  cursor: pointer;
+}
+
+.navigator-btn:hover {
+  background: rgba(201, 162, 83, 0.14);
+}
+
+.navigator-btn > svg {
+  flex: 0 0 auto;
+  color: #e2c27a;
+}
+
+.navigator-btn > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.navigator-btn strong,
+.navigator-btn small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.navigator-btn strong {
+  font-family: 'Cormorant Garamond', Georgia, serif;
+  font-size: 1.3rem;
+  line-height: 1.15;
+  color: #f6dfa0;
+  font-variant-numeric: lining-nums;
+}
+
+.navigator-btn small {
+  font-size: 0.76rem;
+  color: #d5c6a3;
+}
+
+.navigator-btn > .navigator-tally {
+  flex: 0 0 auto;
+  text-align: center;
+}
+
+/* ---------- Trophies ---------- */
+.guide-body section > h3 {
+  margin: 20px 0 2px;
+  font-family: 'Cormorant Garamond', Georgia, serif;
+  font-size: 1.3rem;
+  line-height: 1.15;
+  color: #f6dfa0;
+  font-variant-numeric: lining-nums;
+}
+
+.navigator-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px 14px;
+  padding: 14px;
+  border: 1px solid rgba(201, 162, 83, 0.45);
+  border-radius: 12px;
+  background: rgba(201, 162, 83, 0.08);
+}
+
+.navigator-id input {
+  width: 100%;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: 1px solid rgba(201, 162, 83, 0.4);
+  border-radius: 8px;
+  background: rgba(10, 7, 4, 0.45);
+  color: #f9efd3;
+  font-family: 'Cormorant Garamond', Georgia, serif;
+  font-size: 1.5rem;
+  font-weight: 700;
+}
+
+.guide-body .navigator-title {
+  margin: 5px 0 0 11px;
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: #f6c667;
+}
+
+.navigator-rank,
+.navigator-title-field {
+  grid-column: 1 / -1;
+}
+
+.navigator-rank p {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 10px;
+  margin-bottom: 5px;
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.navigator-rank strong {
+  font-size: 0.95rem;
+  color: #f6dfa0;
+}
+
+.navigator-title-field {
+  display: grid;
+  gap: 4px;
+}
+
+.navigator-title-field label,
+.navigator-code label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #d5c6a3;
+}
+
+.navigator-title-field select {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid rgba(201, 162, 83, 0.4);
+  border-radius: 8px;
+  background: #1d140d;
+  color: #f9efd3;
+  font: inherit;
+  /* iOS zooms into smaller fields */
+  font-size: 1rem;
+}
+
+.navigator-title-field select:disabled {
+  color: #a89a7c;
+}
+
+.trophy-bar {
+  display: block;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: rgba(10, 7, 4, 0.6);
+  box-shadow: inset 0 0 0 1px rgba(201, 162, 83, 0.3);
+}
+
+.trophy-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  background: linear-gradient(90deg, #b8873a, #ffc65c);
+}
+
+.medal.trophy > span:last-child {
+  flex: 1;
+  gap: 4px;
+}
+
+.trophy-head,
+.trophy-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.trophy-head em {
+  flex: 0 0 auto;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--metal);
+  box-shadow: inset 0 0 0 1px var(--edge);
+  color: var(--engraving);
+  font-size: 0.7rem;
+  font-style: normal;
+  font-weight: 800;
+}
+
+/* Metals, for the disc, the label and the pips */
+.trophy[data-tier='bronze'],
+.trophy-pips i[data-tier='bronze'] {
+  --metal: #b3713f;
+  --edge: #e9b184;
+  --engraving: #2c1505;
+}
+
+.trophy[data-tier='silver'],
+.trophy-pips i[data-tier='silver'] {
+  --metal: #a9b2bb;
+  --edge: #eef3f7;
+  --engraving: #1b242c;
+}
+
+.trophy[data-tier='gold'],
+.trophy-pips i[data-tier='gold'] {
+  --metal: #d8a93f;
+  --edge: #fbe6a4;
+  --engraving: #2d1d08;
+}
+
+.trophy[data-tier='obsidian'],
+.trophy-pips i[data-tier='obsidian'] {
+  --metal: #2a2338;
+  --edge: #ffae3b;
+  --engraving: #ffd58a;
+}
+
+.medal.trophy.is-won .medal-disc {
+  --metal: inherit;
+  --edge: inherit;
+  color: var(--engraving);
+}
+
+.medal.trophy.is-won small {
+  color: #cbbb96;
+}
+
+.trophy-pips {
+  display: flex;
+  gap: 4px;
+}
+
+.trophy-pips i {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(201, 162, 83, 0.45);
+}
+
+.trophy-pips i[data-tier] {
+  background: var(--metal);
+  box-shadow: inset 0 0 0 1.5px var(--edge);
+}
+
+.trophy-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.medal.trophy.is-won .trophy-title.is-open {
+  color: #a9dba0;
+}
+
+/* ---------- Código de Navegante ---------- */
+.navigator-code {
+  display: grid;
+  gap: 8px;
+  margin-top: 18px;
+  padding-top: 2px;
+  border-top: 1px solid rgba(201, 162, 83, 0.35);
+}
+
+.guide-body .navigator-code > h3 {
+  margin-top: 14px;
+}
+
+.code-btn {
+  min-height: 46px;
+  display: flex;
+  flex-direction: row;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  border: 0;
-  border-top: 1px solid rgba(201, 162, 83, 0.25);
-  background: transparent;
-  color: #f6dfa0;
-  font-size: 0.86rem;
+  font-size: 0.9rem;
   font-weight: 700;
-  cursor: pointer;
+}
+
+.code-field {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px;
+  border: 1px solid rgba(201, 162, 83, 0.4);
+  border-radius: 8px;
+  background: rgba(10, 7, 4, 0.45);
+  color: #f9efd3;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 1rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  resize: none;
+}
+
+.guide-body .code-note {
+  font-size: 0.8rem;
+  color: #cbbb96;
+}
+
+.guide-body .code-note.is-error {
+  color: #ffb3a6;
+}
+
+.navigator-code label {
+  margin-top: 8px;
+}
+
+.menu-shell :is(select, textarea):focus-visible {
+  outline: 2px solid #f6dfa0;
+  outline-offset: 2px;
 }
 
 /* ---------- Medals ---------- */
@@ -1130,6 +1444,20 @@
   }
 }
 
+@media (min-width: 760px) {
+  .trophy-modal {
+    max-width: 620px;
+    height: min(820px, 100%);
+  }
+}
+
+.intro-title small {
+  display: block;
+  margin-top: 10px;
+  font-size: 0.42em;
+  font-weight: 600;
+}
+
 .intro-hint {
   position: absolute;
   bottom: calc(env(safe-area-inset-bottom) + 40px);
@@ -1159,14 +1487,15 @@
 @media (max-height: 520px) and (orientation: landscape) {
   .main-menu {
     flex-direction: row;
-    align-items: center;
+    /* A panel taller than the screen starts at its top, where it can be scrolled */
+    align-items: safe center;
     max-width: 780px;
   }
   .menu-title {
     flex: 1;
     margin: 0;
   }
-  .menu-title span {
+  .menu-title > span:not(.sr-only) {
     font-size: 3.4rem;
   }
   .menu-panel {

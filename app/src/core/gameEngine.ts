@@ -1796,7 +1796,11 @@ export function chooseIsletResource(
     players: updatePlayer(state.players, playerId, (p) => ({
       ...p,
       resources: addResource(p.resources, resource, 1),
-      stats: { ...p.stats, resourcesCollected: p.stats.resourcesCollected + 1 },
+      stats: {
+        ...p.stats,
+        resourcesCollected: p.stats.resourcesCollected + 1,
+        isletGoods: (p.stats.isletGoods ?? 0) + 1,
+      },
     })),
     phase: Object.keys(nextPending).length > 0 ? 'CHOOSE_RESOURCE' : 'MAIN_ACTION',
     pendingIsletChoices: nextPending,

@@ -40,12 +40,12 @@ export type ShareResult = 'shared' | 'copied' | 'cancelled' | 'failed';
 export async function shareInvite(code: string): Promise<ShareResult> {
   const base = getPublicBaseUrl();
   const url = base ? buildInviteUrl(code, base) : null;
-  const text = `Únete a mi sala ${code} en Islas de Obsidiana.`;
+  const text = `Únete a mi sala ${code} en Kharos: Islas de Obsidiana.`;
   const isTouch = window.matchMedia('(pointer: coarse)').matches;
 
   if (isTouch && typeof navigator.share === 'function') {
     try {
-      await navigator.share({ title: 'Islas de Obsidiana', text, ...(url ? { url } : {}) });
+      await navigator.share({ title: 'Kharos: Islas de Obsidiana', text, ...(url ? { url } : {}) });
       return 'shared';
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return 'cancelled';

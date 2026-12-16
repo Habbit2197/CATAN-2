@@ -12,11 +12,14 @@ export function readCampaignProgress(): CampaignProgress {
   }
 }
 
-export function recordChapterWin(id: CampaignChapterId): void {
-  const progress = completeChapter(readCampaignProgress(), id, Date.now());
+export function writeCampaignProgress(progress: CampaignProgress): void {
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(progress));
   } catch {
     // Ignore storage restriction
   }
+}
+
+export function recordChapterWin(id: CampaignChapterId): void {
+  writeCampaignProgress(completeChapter(readCampaignProgress(), id, Date.now()));
 }

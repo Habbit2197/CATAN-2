@@ -182,6 +182,8 @@ export interface PlayerStats {
   readonly roadsBuilt: number;
   /** Only counted in «Rutas y Corsarios». */
   readonly shipsBuilt?: number;
+  /** Resources chosen at the Islotes de Obsidiana. Absent until the first one. */
+  readonly isletGoods?: number;
   readonly settlementsBuilt: number;
   readonly citiesBuilt: number;
   readonly resourcesCollected: number;

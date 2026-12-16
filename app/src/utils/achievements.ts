@@ -125,19 +125,20 @@ export function getCaptainUnlockedBy(medalId: AchievementId): CaptainId | null {
   return ids.find((id) => CAPTAIN_UNLOCKS[id] === medalId) ?? null;
 }
 
+export function writeUnlockedAchievements(unlocked: UnlockedAchievements): void {
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(unlocked));
+  } catch {
+    // Ignore storage restriction
+  }
+}
+
 /** Stores the medals not won before and returns only those. */
 export function unlockAchievements(ids: readonly AchievementId[]): readonly AchievementDef[] {
   const unlocked = readUnlockedAchievements();
   const fresh = ACHIEVEMENTS.filter(({ id }) => ids.includes(id) && unlocked[id] === undefined);
   if (fresh.length === 0) return fresh;
   const now = Date.now();
-  try {
-    window.localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({ ...unlocked, ...Object.fromEntries(fresh.map(({ id }) => [id, now])) }),
-    );
-  } catch {
-    // Ignore storage restriction
-  }
+  writeUnlockedAchievements({ ...unlocked, ...Object.fromEntries(fresh.map(({ id }) => [id, now])) });
   return fresh;
 }

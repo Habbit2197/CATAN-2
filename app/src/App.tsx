@@ -151,8 +151,11 @@ import { isAllianceMatch } from './core/teams.ts';
 import { evaluateAchievements, getCaptainUnlockedBy, unlockAchievements } from './utils/achievements.ts';
 import { clearInviteFromUrl, readInviteCode } from './utils/invite.ts';
 import { getMusicTension } from './utils/adaptiveMusic.ts';
+import { getAmbience } from './utils/ambience.ts';
 import { readCampaignProgress, recordChapterWin } from './utils/campaignProgress.ts';
+import { readNavigatorSummary } from './utils/navigatorProfile.ts';
 import { recordFinishedMatch } from './utils/playerStats.ts';
+import { getMatchFeats, getNewTiers, TIER_LABELS } from './utils/trophies.ts';
 import { createTutorialGame, getTutorialDice, getTutorialHint, NEW_TUTORIAL } from './utils/tutorial.ts';
 import type { TutorialProgress } from './utils/tutorial.ts';
 import {
@@ -895,7 +898,7 @@ export function App() {
     }
   }, [currentPhase]);
 
-  // Personal record: finished matches only. Pass & play is skipped because several
+  // Personal record, trophies and campaign: finished matches only. Pass & play is skipped because several
   // people share the device and there is no single "player" to credit.
   const matchRecordedRef = useRef(false);
   const onlinePlayerId = mp.playerId;
@@ -914,12 +917,31 @@ export function App() {
         : undefined;
     if (!me || (isOnline && !onlineRoomCode)) return;
     matchRecordedRef.current = true;
+    const hasWon = isMatchWinner(gameState, me.id);
+    const before = readNavigatorSummary();
     recordFinishedMatch({
       captainId: me.captainId,
-      won: isMatchWinner(gameState, me.id),
+      won: hasWon,
+      feats: getMatchFeats(gameState, me.id, { isNight: getAmbience() === 'night' }),
       matchId: isOnline ? `${onlineRoomCode}:${gameState.nextLogId}` : null,
     });
-  }, [gameState, isOnline, onlinePlayerId, onlineRoomCode, tutorial]);
+    // A win opens the next chapter
+    if (campaign && hasWon) recordChapterWin(campaign.chapterId);
+
+    const after = readNavigatorSummary();
+    const climbed = getNewTiers(before, after);
+    const isPromoted = after.rank !== before.rank;
+    if (climbed.length === 0 && !isPromoted) return;
+    pushToast({
+      icon: 'trophy',
+      tone: 'title',
+      accent: '#e2c27a',
+      title: isPromoted ? `Nuevo rango: ${after.rank.name}` : climbed.length === 1 ? 'Nuevo trofeo' : 'Nuevos trofeos',
+      message:
+        climbed.map(({ trophy, tier }) => `${trophy.name}, ${TIER_LABELS[tier!]}`).join(' · ') ||
+        `Llevas ${after.xp} XP de navegante.`,
+    });
+  }, [campaign, gameState, isOnline, onlinePlayerId, onlineRoomCode, pushToast, tutorial]);
 
   // Nautical medals, for the same player as the record above
   useEffect(() => {
@@ -948,13 +970,6 @@ export function App() {
   const musicTension = gameState ? getMusicTension(gameState) : null;
   useEffect(() => setMusicTension(musicTension), [musicTension]);
   useEffect(() => () => setMusicTension(null), []);
-
-  // Campaign: a win opens the next chapter
-  useEffect(() => {
-    if (campaign && localGameState && isMatchWinner(localGameState, localGameState.players[0].id)) {
-      recordChapterWin(campaign.chapterId);
-    }
-  }, [campaign, localGameState]);
 
   // Corsair robbery: animate the stolen card between scoreboard chips
   const lastStealId = gameState?.lastSteal?.id ?? null;

@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'com.habbit.islasobsidiana',
-  appName: 'Islas de Obsidiana',
+  appName: 'Kharos',
   webDir: 'dist'
 };
 

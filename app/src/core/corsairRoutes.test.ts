@@ -454,6 +454,7 @@ describe('Rutas y Corsarios: Islotes de Obsidiana', () => {
     next = chooseIsletResource(next, 'p2', 'wood');
     expect([next.phase, next.pendingIsletChoices]).toEqual(['MAIN_ACTION', {}]);
     expect(next.players[0].resources).toEqual({ ...before.p1, wheat: before.p1.wheat + 1 });
+    expect(next.players.map((p) => p.stats.isletGoods)).toEqual([1, 2, undefined]);
     expect(next.players[1].resources).toEqual({ ...before.p2, ore: before.p2.ore + 1, wood: before.p2.wood + 1 });
     expect(() => chooseIsletResource(next, 'p1', 'wheat')).toThrow();
   });
