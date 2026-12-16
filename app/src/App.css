@@ -4275,6 +4275,16 @@
 }
 
 @media (max-width: 380px) {
+  .top-bar {
+    padding-left: 6px;
+    padding-right: 6px;
+  }
+
+  .captain-hud-pill {
+    min-width: 34px;
+    width: 34px;
+  }
+
   .top-badges-group {
     gap: 3px;
   }
