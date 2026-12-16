@@ -5,6 +5,8 @@ import type { GameBoard, Point2D, ResourceType, TerrainType } from '../../core/t
 export const TILE_INSET = 0.935;
 /** Extrusion depth of a tile as a fraction of the hex size. */
 export const TILE_DEPTH = 0.12;
+/** Visible wall of a tile. The seam between two tiles is 0.13 high, so a thread of soil still shows. */
+export const TILE_WALL = 0.112;
 /** Light comes from the top-left; every cast shadow is offset by this vector (× hexSize). */
 export const SHADOW_VECTOR = { x: 0.05, y: 0.085 } as const;
 

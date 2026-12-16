@@ -550,6 +550,34 @@ const BIOME_ART: Readonly<Record<TerrainType, (props: { readonly flip: boolean }
  * Raised top face of one tile: base gradient, illustration, ambient occlusion
  * and the light/dark bevel strokes. Drawn in the normalized 50-radius space.
  */
+const CORNERS50 = HEX50.split(' ').map((p) => p.split(',').map(Number));
+/** Light of each chamfered side, clockwise from the upper right. The sun stands at the upper left. */
+const BEVEL_SIDES: readonly (readonly [fill: string, opacity: number])[] = [
+  ['#fff3d6', 0.26],
+  ['#1a0f05', 0.2],
+  ['#1a0f05', 0.46],
+  ['#1a0f05', 0.3],
+  ['#fff3d6', 0.24],
+  ['#fff3d6', 0.46],
+];
+const BEVEL_INSET = 0.925;
+
+/** Chamfered rim that turns a flat hexagon into a thick wooden tile. */
+export const TileBevel = memo(function TileBevel() {
+  return (
+    <g>
+      {BEVEL_SIDES.map(([fill, opacity], i) => {
+        const [ax, ay] = CORNERS50[i];
+        const [bx, by] = CORNERS50[(i + 1) % 6];
+        const inner = [bx, by, ax, ay].map((n) => +(n * BEVEL_INSET).toFixed(2));
+        return <path key={i} d={`M${ax} ${ay}L${bx} ${by}L${inner[0]} ${inner[1]}L${inner[2]} ${inner[3]}Z`} fill={fill} opacity={opacity} />;
+      })}
+      <path d={HEX50_TOP_EDGES} fill="none" stroke="#fff6dd" strokeOpacity="0.55" strokeWidth="0.8" strokeLinejoin="round" transform="scale(0.985)" />
+      <path d={HEX50_BOTTOM_EDGES} fill="none" stroke="#1a0f05" strokeOpacity="0.35" strokeWidth="0.9" strokeLinejoin="round" transform={`scale(${BEVEL_INSET})`} />
+    </g>
+  );
+});
+
 export const BiomeTileFace = memo(function BiomeTileFace({
   terrain,
   flip,
@@ -564,9 +592,6 @@ export const BiomeTileFace = memo(function BiomeTileFace({
         <polygon points={HEX50} fill={`url(#ob-biome-${terrain})`} />
         <Art flip={flip} />
         <polygon points={HEX50} fill="url(#ob-tile-ao)" />
-        {/* Bevel: lit top-left rim, shaded bottom-right rim (clipped to stay inside) */}
-        <path d={HEX50_TOP_EDGES} fill="none" stroke="#fff6dd" strokeOpacity="0.5" strokeWidth="3.2" strokeLinejoin="round" />
-        <path d={HEX50_BOTTOM_EDGES} fill="none" stroke="#1a0f05" strokeOpacity="0.42" strokeWidth="3.6" strokeLinejoin="round" />
       </g>
       <polygon points={HEX50} fill="none" stroke="#1c1309" strokeOpacity="0.55" strokeWidth="0.9" strokeLinejoin="round" />
     </g>

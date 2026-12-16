@@ -10,7 +10,7 @@ import {
   TorchLightLayer,
   WindowGlow,
 } from './board/AtmosphereLayers.tsx';
-import { BIOME_PALETTE, BiomeDefs, BiomeTileFace } from './board/BiomeArt.tsx';
+import { BIOME_PALETTE, BiomeDefs, BiomeTileFace, TileBevel } from './board/BiomeArt.tsx';
 import {
   City3D,
   Corsair3D,
@@ -29,6 +29,7 @@ import {
   SHADOW_VECTOR,
   TILE_DEPTH,
   TILE_INSET,
+  TILE_WALL,
 } from './board/boardGeometry.ts';
 import type { BoardGeometry, CoastGeo, HexGeo } from './board/boardGeometry.ts';
 import { ChartTable, CompassRose } from './board/ChartTable.tsx';
@@ -367,7 +368,7 @@ const ShoalLayer = memo(function ShoalLayer({
 /** Island slab: beach, cliff thickness and dark soil between tiles. */
 const IslandBaseLayer = memo(function IslandBaseLayer({ geo }: { readonly geo: BoardGeometry }) {
   const size = geo.hexSize;
-  const cliff = size * TILE_DEPTH * 1.4;
+  const cliff = size * TILE_DEPTH * 1.9;
   return (
     <g pointerEvents="none">
       {geo.coasts.map((coast) => (
@@ -398,6 +399,22 @@ function IslandBase({
         strokeDasharray="7 5"
         transform={scaleCoast(coast, 1.035)}
       />
+      {/* Shadow cast on the sea, in two steps: a blur would be computed again on every zoom */}
+      {[
+        [0.34, 0.16, 0.2],
+        [0.24, 0.1, 0.28],
+      ].map(([spread, offset, opacity]) => (
+        <path
+          key={spread}
+          d={coast.path}
+          fill="#03101b"
+          stroke="#03101b"
+          strokeWidth={size * spread}
+          strokeLinejoin="round"
+          opacity={opacity}
+          transform={`translate(${size * offset} ${cliff + size * offset})`}
+        />
+      ))}
       {/* Cliff thickness under the island */}
       <path
         d={coast.path}
@@ -436,7 +453,7 @@ const TileView = memo(function TileView({
   readonly isNight: boolean;
 }) {
   const top = insetCorners(hex, TILE_INSET);
-  const depth = hexSize * TILE_DEPTH * 0.6;
+  const depth = hexSize * TILE_WALL;
   const pal = BIOME_PALETTE[hex.surface === 'fog' || hex.isIslet ? 'ore' : hex.terrain];
   const scale = (hexSize * TILE_INSET) / 50;
   const drop = (p: { x: number; y: number }) => ({ x: p.x, y: p.y + depth });
@@ -456,11 +473,19 @@ const TileView = memo(function TileView({
       <polygon
         points={pointsToString(top)}
         fill="#0b0703"
-        opacity="0.45"
+        opacity="0.6"
         transform={`translate(${hexSize * SHADOW_VECTOR.x} ${depth + hexSize * SHADOW_VECTOR.y * 0.6})`}
       />
       <polygon points={pointsToString(wallRight)} fill={pal.wallShade} />
       <polygon points={pointsToString(wallLeft)} fill={pal.wallLit} />
+      {/* Worn edge where the wall meets the face */}
+      <polyline
+        points={pointsToString([top[2], top[3], top[4]].map((p) => ({ x: p.x, y: p.y + hexSize * 0.018 })))}
+        fill="none"
+        stroke="#f0d9ae"
+        strokeOpacity="0.3"
+        strokeWidth={hexSize * 0.02}
+      />
       {isNight && (
         <path
           d={`M${pointsToString(wallRight)}Z M${pointsToString(wallLeft)}Z`}
@@ -483,6 +508,7 @@ const TileView = memo(function TileView({
         ) : (
           <BiomeTileFace terrain={hex.terrain} flip={hex.variant === 1} />
         )}
+        <TileBevel />
         {isNight && <NightTile hex={hex} />}
         {hex.isRich && <RichPlaque />}
       </g>

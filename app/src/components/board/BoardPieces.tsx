@@ -26,9 +26,9 @@ export const PieceDefs = memo(function PieceDefs() {
         <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
       </linearGradient>
       <linearGradient id="ob-token-face" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stopColor="#fbf3dd" />
-        <stop offset="70%" stopColor="#eedcb3" />
-        <stop offset="100%" stopColor="#d9c08d" />
+        <stop offset="0%" stopColor="#e9dcc1" />
+        <stop offset="45%" stopColor="#e2d3b5" />
+        <stop offset="100%" stopColor="#cbb48a" />
       </linearGradient>
       <radialGradient id="ob-token-aura" cx="50%" cy="50%" r="50%">
         <stop offset="55%" stopColor="#b3122b" stopOpacity="0.5" />
@@ -47,8 +47,8 @@ export const PieceDefs = memo(function PieceDefs() {
         <stop offset="100%" stopColor="#14141c" />
       </linearGradient>
       <linearGradient id="ob-canvas" x1="0" y1="0" x2="1" y2="0">
-        <stop offset="0%" stopColor="#fbf2dc" />
-        <stop offset="100%" stopColor="#d9c7a0" />
+        <stop offset="0%" stopColor="#e6d8bb" />
+        <stop offset="100%" stopColor="#c4ad82" />
       </linearGradient>
       <linearGradient id="ob-plank" x1="0" y1="0" x2="0" y2="1">
         <stop offset="0%" stopColor="#b98551" />
@@ -75,7 +75,7 @@ export const NumberToken = memo(function NumberToken({
   const pipRadius = Math.max(1.5, hexSize * 0.026);
   const pipSpacing = Math.max(4, hexSize * 0.07);
   const pipStartX = -((pips - 1) * pipSpacing) / 2;
-  const ink = red ? '#a3122a' : '#2a1f14';
+  const ink = red ? '#8f0f24' : '#23170d';
   const thickness = hexSize * 0.035;
 
   return (
@@ -89,14 +89,14 @@ export const NumberToken = memo(function NumberToken({
         fill="url(#ob-soft-shadow)"
       />
       {/* Cardboard edge */}
-      <circle cy={thickness} r={radius} fill="#8d6a3a" />
-      <circle r={radius} fill="url(#ob-token-face)" stroke={red ? '#8d1024' : '#a88757'} strokeWidth="1.3" />
-      <circle r={radius - 2.6} fill="none" stroke={red ? '#a3122a' : '#7a5a2c'} strokeOpacity="0.32" strokeWidth="0.8" />
+      <circle cy={thickness} r={radius} fill="#6f4424" />
+      <circle r={radius} fill="url(#ob-token-face)" stroke={red ? '#8d1024' : '#9a5f35'} strokeWidth="1.6" />
+      <circle r={radius - 2.6} fill="none" stroke={red ? '#8f0f24' : '#7d4a27'} strokeOpacity="0.45" strokeWidth="0.8" />
       <path
         d={`M ${-radius * 0.62} ${-radius * 0.5} A ${radius * 0.82} ${radius * 0.82} 0 0 1 ${radius * 0.62} ${-radius * 0.5}`}
         fill="none"
-        stroke="#ffffff"
-        strokeOpacity="0.75"
+        stroke="#fff3d6"
+        strokeOpacity="0.5"
         strokeWidth="1.1"
         strokeLinecap="round"
       />
@@ -204,7 +204,7 @@ export const PortDock = memo(function PortDock({
         <g transform={`translate(${0.5 * k} ${-sailH * 0.5 - 6 * k})`}>
           {meta ? (
             <>
-              <rect x={-sailW * 0.42} y={-sailH * 0.42} width={sailW * 0.84} height={sailH * 0.86} rx={2 * k} fill="#fbf2dc" opacity="0.92" />
+              <rect x={-sailW * 0.42} y={-sailH * 0.42} width={sailW * 0.84} height={sailH * 0.86} rx={2 * k} fill="#e2d3b5" opacity="0.95" />
               <g transform={`translate(${-8.5 * k} ${-sailH * 0.4})`}>
                 <ResourceIcon resource={port.resource!} size={17 * k} />
               </g>
@@ -341,7 +341,7 @@ export const Ship3D = memo(function Ship3D({
       {wake('#0b0f17', 5.5)}
       {wake(color, 3.4)}
       <g transform={`translate(${(x1 + x2) / 2} ${(y1 + y2) / 2}) scale(${k})`}>
-        {!ghost && <PieceShadow k={1} rx={14} ry={5} />}
+        {!ghost && <PieceShadow k={1} rx={14} ry={5} impact="ripple" />}
         <g className={ghost ? undefined : 'piece-drop'}>
           <path d="M-12 3H12Q9 10 3 10H-5Q-10 9.500-12 3Z" fill="url(#ob-hull)" stroke="#0b0705" strokeWidth="0.9" />
           <path d="M-12 3H12L11.300 5H-11.300Z" fill="#8a5a32" />
@@ -355,11 +355,33 @@ export const Ship3D = memo(function Ship3D({
   );
 });
 
-function PieceShadow({ k, rx, ry }: { readonly k: number; readonly rx: number; readonly ry: number }) {
+/** Shadow of a piece, plus the ring of dust (or water) that its landing raises once. */
+function PieceShadow({
+  k,
+  rx,
+  ry,
+  impact = 'dust',
+}: {
+  readonly k: number;
+  readonly rx: number;
+  readonly ry: number;
+  readonly impact?: 'dust' | 'ripple';
+}) {
   return (
-    <g className="piece-shadow-drop">
-      <ellipse cx={4 * k} cy={6.5 * k} rx={rx * k} ry={ry * k} fill="url(#ob-soft-shadow)" />
-    </g>
+    <>
+      <g className="piece-shadow-drop">
+        <ellipse cx={4 * k} cy={6.5 * k} rx={rx * k} ry={ry * k} fill="url(#ob-soft-shadow)" />
+      </g>
+      <ellipse
+        className="piece-impact"
+        cy={6.5 * k}
+        rx={rx * k}
+        ry={ry * k}
+        fill="none"
+        stroke={impact === 'ripple' ? '#dff3f1' : '#e2d3b5'}
+        strokeWidth={1.8 * k}
+      />
+    </>
   );
 }
 

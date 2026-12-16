@@ -2487,7 +2487,7 @@ export function App() {
                           key={res}
                           className={`cost-chip ${enough ? 'is-met' : 'is-missing'}`}
                         >
-                          <ResourceIcon resource={res} size={11} />
+                          <ResourceIcon resource={res} size={13} />
                           <span>{amount}</span>
                         </span>
                       );

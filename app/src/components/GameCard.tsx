@@ -1,3 +1,4 @@
+import parchmentGrain from '../assets/parchment-grain.svg';
 import { useId } from 'react';
 import type { CSSProperties, PointerEvent } from 'react';
 import { getCaptainDef } from '../core/captains.ts';
@@ -173,9 +174,9 @@ function CardFrameSvg({
     <svg viewBox="0 0 150 210" className="game-card-svg" aria-hidden="true">
       <defs>
         <linearGradient id={`${uid}-parchment`} x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="#fdf7e7" />
-          <stop offset="52%" stopColor="#eedfc0" />
-          <stop offset="100%" stopColor="#dcc493" />
+          <stop offset="0%" stopColor="#efe3c9" />
+          <stop offset="52%" stopColor="#e2d3b5" />
+          <stop offset="100%" stopColor="#cdb688" />
         </linearGradient>
 
         {/* Linen woven cardboard texture */}
@@ -209,12 +210,14 @@ function CardFrameSvg({
       {/* Beveled card base */}
       <rect x="0" y="0" width="150" height="210" rx="12" fill={`url(#${uid}-parchment)`} />
       <rect x="0" y="0" width="150" height="210" rx="12" fill={`url(#${uid}-grain)`} />
+      {/* feTurbulence paper, loaded as an image: the browser runs the filter once for every card */}
+      <image href={parchmentGrain} width="150" height="210" preserveAspectRatio="xMidYMid slice" />
 
       {/* Top-left bright bevel & bottom-right shadow bevel */}
       <path
         d="M 12 1.2 L 138 1.2 Q 148.8 1.2 148.8 12 L 148.8 190"
         fill="none"
-        stroke="rgba(255, 255, 255, 0.72)"
+        stroke="rgba(255, 246, 222, 0.6)"
         strokeWidth="1.6"
       />
       <path
@@ -805,7 +808,7 @@ function CaptainCard(props: CaptainCardProps) {
         [140, 200],
       ].map(([cx, cy]) => (
         <g key={`${cx}-${cy}`} transform={`translate(${cx} ${cy}) rotate(45)`}>
-          <rect x="-4.5" y="-4.5" width="9" height="9" fill="#f6ebcf" stroke={ink} strokeWidth="1.2" />
+          <rect x="-4.5" y="-4.5" width="9" height="9" fill="#e2d3b5" stroke={ink} strokeWidth="1.2" />
           <rect x="-1.8" y="-1.8" width="3.6" height="3.6" fill={ink} />
         </g>
       ))}
@@ -957,7 +960,7 @@ export function GameCard(props: GameCardProps) {
               [143.5, 203.5],
             ].map(([cx, cy]) => (
               <g key={`${cx}-${cy}`} transform={`translate(${cx} ${cy}) rotate(45)`}>
-                <rect x="-4" y="-4" width="8" height="8" fill="#f6ebcf" stroke={meta.accentDark} strokeWidth="1.2" />
+                <rect x="-4" y="-4" width="8" height="8" fill="#e2d3b5" stroke={meta.accentDark} strokeWidth="1.2" />
                 <rect x="-1.6" y="-1.6" width="3.2" height="3.2" fill={meta.accentDark} />
               </g>
             ))}
@@ -1039,7 +1042,7 @@ export function GameCard(props: GameCardProps) {
       <div className="cost-card-strip" aria-label={`Coste de ${info.title}`}>
         {info.cost.map(({ resource, amount }) => (
           <span key={resource} className="cost-card-pill">
-            <ResourceIcon resource={resource} size={11} />
+            <ResourceIcon resource={resource} size={13} />
             <span>{amount}</span>
           </span>
         ))}

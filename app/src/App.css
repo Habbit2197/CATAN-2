@@ -330,13 +330,13 @@
 }
 
 .pip-mark circle {
-  fill: #efe1b8;
-  stroke: #3b2a10;
+  fill: var(--aged);
+  stroke: #7d4a27;
   stroke-width: 1.4;
 }
 
 .pip-mark text {
-  fill: #2a1a08;
+  fill: #23170d;
 }
 
 .pip-mark.is-good circle {
@@ -397,35 +397,59 @@
 .piece-drop {
   transform-box: fill-box;
   transform-origin: 50% 100%;
-  animation: pieceDrop 0.62s cubic-bezier(0.3, 0.7, 0.4, 1) both;
+  animation: pieceDrop 0.74s both;
 }
 
 .piece-shadow-drop {
   transform-box: fill-box;
   transform-origin: 50% 50%;
-  animation: pieceShadowDrop 0.62s ease-out both;
+  animation: pieceShadowDrop 0.74s ease-out both;
+}
+
+.piece-impact {
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+  opacity: 0;
+  animation: pieceImpact 0.5s 0.3s ease-out;
 }
 
 @keyframes pieceDrop {
+  /* Every stretch has its own pace: it falls faster and faster, and slows down as it bounces */
   0% {
-    transform: translateY(-36px) scale(1.04);
+    transform: translateY(-46px) scale(1.06);
     opacity: 0;
+    animation-timing-function: cubic-bezier(0.5, 0, 0.9, 0.6);
   }
   42% {
-    transform: translateY(0) scale(1.07, 0.88);
+    transform: translateY(0) scale(1.08, 0.87);
     opacity: 1;
+    animation-timing-function: cubic-bezier(0.15, 0.6, 0.4, 1);
   }
-  60% {
-    transform: translateY(-7px) scale(0.97, 1.04);
+  62% {
+    transform: translateY(-9px) scale(0.97, 1.04);
+    animation-timing-function: cubic-bezier(0.6, 0, 0.85, 0.5);
   }
-  78% {
-    transform: translateY(0) scale(1.02, 0.97);
+  79% {
+    transform: translateY(0) scale(1.03, 0.96);
+    animation-timing-function: cubic-bezier(0.15, 0.6, 0.4, 1);
   }
   90% {
-    transform: translateY(-1.5px) scale(1);
+    transform: translateY(-2px) scale(1);
+    animation-timing-function: ease-in;
   }
   100% {
     transform: none;
+  }
+}
+
+@keyframes pieceImpact {
+  0% {
+    transform: scale(0.55);
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(1.75);
+    opacity: 0;
   }
 }
 
@@ -481,7 +505,7 @@
   padding: 3px 8px 3px 5px;
   border-radius: 999px;
   border: 2px solid;
-  background: linear-gradient(180deg, #fbf3dd, #e8d6ad);
+  background: linear-gradient(180deg, #e9dcc1, #d6c39c);
   color: #2a1f14;
   font-size: 0.72rem;
   font-weight: 700;
@@ -498,7 +522,7 @@
   height: 30px;
   border: 2px solid;
   border-radius: 50%;
-  background: #f3e6c4;
+  background: var(--aged);
   box-shadow: 0 5px 12px rgba(0, 0, 0, 0.45);
   will-change: transform, opacity;
 }
@@ -515,6 +539,7 @@
   .board-fx-pulse,
   .piece-drop,
   .piece-shadow-drop,
+  .piece-impact,
   .piece-ghost {
     animation: none;
   }
@@ -877,17 +902,18 @@
 .card-count-badge {
   position: absolute;
   top: -6px;
-  right: -5px;
-  min-width: 21px;
-  height: 21px;
+  /* On the left: in a fan, each card lies over the right side of the one before */
+  left: -5px;
+  min-width: 22px;
+  height: 22px;
   padding: 0 5px;
   border-radius: 999px;
-  background: linear-gradient(135deg, #fbbf24, #d97706);
-  border: 1.5px solid #fffbeb;
-  color: #0f172a;
-  font-size: 0.72rem;
-  font-weight: 900;
-  line-height: 18px;
+  background: #120c07;
+  border: 1.5px solid #e2c27a;
+  color: #fff1cf;
+  font-size: 0.8rem;
+  font-weight: 800;
+  line-height: 19px;
   text-align: center;
   font-variant-numeric: tabular-nums;
   box-shadow: 0 3px 8px rgba(2, 6, 23, 0.65);
@@ -895,9 +921,8 @@
 }
 
 .card-count-badge.is-empty {
-  background: #334155;
-  border-color: #94a3b8;
-  color: #e2e8f0;
+  border-color: #7d6a48;
+  color: #cdbf9f;
 }
 
 .cost-card-strip {
@@ -919,10 +944,10 @@
   gap: 2px;
   padding: 1px 4px;
   border-radius: 999px;
-  background: rgba(15, 23, 42, 0.88);
-  border: 1px solid rgba(182, 134, 44, 0.6);
-  color: #fef3c7;
-  font-size: 0.62rem;
+  background: #120c07;
+  border: 1px solid rgba(201, 162, 83, 0.6);
+  color: #fff1cf;
+  font-size: 0.75rem;
   font-weight: 800;
 }
 
@@ -1859,7 +1884,11 @@
    Palette: nautical chart parchment, aged brass, ink and walnut.
    ========================================================= */
 :root {
-  --ink: #2a1f14;
+  --ink: #23170d;
+  --aged: #e2d3b5;
+  --copper: #9a5f35;
+  /* feTurbulence paper in a file of its own: painted once as an image, then reused */
+  --grain: url('./assets/parchment-grain.svg');
   --parchment: #f3e6c4;
   --parchment-dark: #d8c08d;
   --brass: #c9a253;
@@ -1870,17 +1899,35 @@
 
 /* Fan cards: tilt composes with the fan rotation */
 .game-card-fan {
-  transform: translateY(var(--fan-y, 0px)) rotate(var(--fan-rotate, 0deg))
+  transform: translateY(calc(var(--fan-y, 0px) * var(--fan-spread, 1))) rotate(calc(var(--fan-rotate, 0deg) * var(--fan-spread, 1)))
     perspective(420px) rotateX(var(--tilt-x, 0deg)) rotateY(var(--tilt-y, 0deg));
 }
 
 .game-card-fan:hover,
 .game-card-fan.is-elevated {
-  transform: translateY(-18px) rotate(0deg) scale(1.12) perspective(420px)
+  transform: translateY(-18px) rotate(calc(var(--fan-rotate, 0deg) * 0.35)) scale(1.12) perspective(420px)
     rotateX(var(--tilt-x, 0deg)) rotateY(var(--tilt-y, 0deg));
   box-shadow:
     0 16px 28px rgba(5, 3, 1, 0.72),
     0 0 0 2px rgba(201, 162, 83, 0.7);
+}
+
+@media (hover: hover) {
+  .game-card-fan {
+    transition-property: transform, translate, box-shadow, filter;
+  }
+
+  /* The next cards make room for the one under the cursor */
+  .game-card-fan:hover ~ .game-card-fan {
+    translate: 7px 0;
+  }
+
+  /* The raised card leaves its foot behind: without this, a cursor there would make it flicker */
+  .game-card-fan:hover::before {
+    content: '';
+    position: absolute;
+    inset: 80% 0 -22px;
+  }
 }
 
 .game-card.is-muted {
@@ -2001,7 +2048,7 @@
   width: min(320px, calc(100vw - 20px));
   padding: 12px;
   border-radius: 14px;
-  background: linear-gradient(180deg, #f6ebcf, #e6d3a6);
+  background: var(--grain), linear-gradient(180deg, #e8dbc0, #d8c6a1);
   color: var(--ink);
   border: 1px solid var(--brass-dark);
   box-shadow: 0 18px 40px rgba(0, 0, 0, 0.6);
@@ -2061,7 +2108,7 @@
 }
 
 .vp-popover-rows small {
-  color: #6b5a3e;
+  color: #55452b;
 }
 
 .vp-popover-pieces {
@@ -2080,7 +2127,7 @@
 }
 
 .vp-popover-pieces small {
-  color: #6b5a3e;
+  color: #55452b;
   font-weight: 500;
 }
 
@@ -2104,7 +2151,7 @@
   max-width: min(380px, 62vw);
   padding: 6px 10px 6px 6px;
   border-radius: 12px;
-  background: linear-gradient(180deg, rgba(246, 235, 207, 0.96), rgba(226, 208, 166, 0.96));
+  background: var(--grain), var(--aged);
   color: var(--ink);
   border: 1px solid var(--brass-dark);
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
@@ -2178,7 +2225,7 @@
   gap: 8px;
   padding: 6px 6px 6px 12px;
   border-radius: 999px;
-  background: linear-gradient(180deg, #f6ebcf, #e2d0a6);
+  background: var(--grain), var(--aged);
   color: var(--ink);
   border: 1px solid var(--brass-dark);
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
@@ -2443,7 +2490,7 @@
 }
 
 .steal-fx-card.is-known {
-  background: linear-gradient(180deg, #fbf3dd, #e8d6ad);
+  background: linear-gradient(180deg, #e9dcc1, #d6c39c);
 }
 
 /* ---------- Discard modal ---------- */
@@ -2698,15 +2745,23 @@
 }
 
 .cost-chip {
-  background: rgba(10, 7, 4, 0.55);
+  border-radius: 999px;
+  background: #120c07;
+  box-shadow: 0 0 0 1px rgba(201, 162, 83, 0.45);
+}
+
+.cost-chip svg {
+  width: 11px;
+  height: 11px;
 }
 
 .cost-chip.is-met {
-  color: #efe3c4;
+  color: #fff1cf;
 }
 
 .cost-chip.is-missing {
-  color: #f2a0a8;
+  box-shadow: 0 0 0 1px rgba(242, 160, 168, 0.5);
+  color: #ffb3ba;
 }
 
 .cta-roll {
@@ -2734,7 +2789,7 @@
 }
 
 .modal-card {
-  background: linear-gradient(180deg, rgba(38, 27, 17, 0.98), rgba(24, 17, 11, 0.98));
+  background: var(--grain), linear-gradient(180deg, rgba(38, 27, 17, 0.98), rgba(24, 17, 11, 0.98));
   border-color: rgba(201, 162, 83, 0.35);
   color: #f3e6c4;
 }
@@ -2875,12 +2930,13 @@
   gap: 0;
   overflow: hidden;
   background:
-    radial-gradient(ellipse at 50% 0%, rgba(255, 250, 232, 0.75), transparent 60%),
-    linear-gradient(180deg, #f6ebcf, #e2cf9f);
-  border: 2px solid var(--brass-dark);
+    var(--grain),
+    radial-gradient(ellipse at 50% 0%, rgba(255, 246, 222, 0.4), transparent 60%),
+    linear-gradient(180deg, var(--aged), #d3bf95);
+  border: 2px solid var(--copper);
   box-shadow:
-    inset 0 0 0 3px #f6ebcf,
-    inset 0 0 0 4px rgba(125, 95, 42, 0.55),
+    inset 0 0 0 3px var(--aged),
+    inset 0 0 0 4px rgba(154, 95, 53, 0.6),
     0 24px 60px rgba(0, 0, 0, 0.7);
   color: var(--ink);
   font-variant-numeric: lining-nums tabular-nums;
@@ -2923,7 +2979,7 @@
 .victory-head small,
 .victory-note,
 .victory-legend {
-  color: #6b5a3e;
+  color: #55452b;
   font-size: 0.7rem;
 }
 
@@ -2945,7 +3001,7 @@
 }
 
 .podium-trophy {
-  color: #9a6f1c;
+  color: #7d4a27;
 }
 
 .podium-medal {
@@ -2954,7 +3010,7 @@
   width: 42px;
   height: 42px;
   border-radius: 50%;
-  background: #f9f1dc;
+  background: #ece0c7;
   border: 4px solid var(--chip-color);
   box-shadow: 0 0 0 1px var(--ink), 0 3px 6px rgba(42, 31, 20, 0.35);
   font-family: 'Cormorant Garamond', Georgia, serif;
@@ -3027,7 +3083,7 @@
 }
 
 .victory-table .is-empty {
-  color: #8a7857;
+  color: #55452b;
 }
 
 .victory-total {
@@ -3097,7 +3153,7 @@
   min-height: 44px;
   border-radius: 12px;
   border: 1px solid var(--brass-dark);
-  background: rgba(255, 250, 232, 0.6);
+  background: rgba(255, 246, 222, 0.4);
   color: var(--ink);
   font-size: 0.82rem;
   font-weight: 700;
@@ -3303,9 +3359,9 @@
   max-height: min(600px, calc(100dvh - env(safe-area-inset-top) - 78px));
   display: flex;
   flex-direction: column;
-  border: 1px solid #8a6a36;
+  border: 1px solid var(--copper);
   border-radius: 3px;
-  background: #ead9b0;
+  background: var(--grain), var(--aged);
   box-shadow:
     inset 0 0 34px rgba(122, 84, 32, 0.38),
     0 18px 40px rgba(5, 3, 1, 0.7);
@@ -3441,7 +3497,7 @@
   gap: 5px;
   padding: 6px 10px 8px;
   border-bottom: 1px solid #8a6a36;
-  background: #ead9b0;
+  background: var(--grain), var(--aged);
   color: #33230f;
 }
 
@@ -3453,7 +3509,7 @@
   gap: 4px 14px;
   font-size: 0.7rem;
   font-weight: 700;
-  color: #6b5330;
+  color: #543f22;
 }
 
 .tutorial-steps li {
@@ -3518,9 +3574,9 @@
   appearance: none;
   min-width: 62px;
   min-height: 36px;
-  border: 1px solid #8a6a36;
+  border: 1px solid var(--copper);
   border-radius: 9px;
-  background: rgba(255, 250, 232, 0.6);
+  background: rgba(255, 246, 222, 0.4);
   color: #33230f;
   font-size: 0.76rem;
   font-weight: 700;
@@ -3629,9 +3685,9 @@
   grid-template-columns: 1fr 1fr;
   gap: 6px;
   padding: 8px;
-  border: 1px solid #8a6a36;
+  border: 1px solid var(--copper);
   border-radius: 12px;
-  background: #ead9b0;
+  background: var(--grain), var(--aged);
   box-shadow: 0 14px 32px rgba(5, 3, 1, 0.7);
   z-index: 30;
 }
@@ -3649,7 +3705,7 @@
   padding: 4px 8px;
   border: 1px solid rgba(125, 95, 42, 0.5);
   border-radius: 9px;
-  background: rgba(255, 250, 232, 0.6);
+  background: rgba(255, 246, 222, 0.4);
   color: #33230f;
   font-size: 0.8rem;
   font-weight: 700;
@@ -3670,7 +3726,7 @@
   padding: 5px 6px;
   border: 1.5px solid var(--chip-color);
   border-radius: 10px;
-  background: #f6ebcf;
+  background: var(--aged);
   color: #33230f;
   font-size: 0.74rem;
   font-weight: 700;
@@ -3691,7 +3747,7 @@
   height: 9px;
   border: 1.5px solid var(--chip-color);
   border-width: 1.5px 0 0 1.5px;
-  background: #f6ebcf;
+  background: var(--aged);
   transform: rotate(45deg);
 }
 
@@ -3736,10 +3792,10 @@
   display: grid;
   gap: 2px;
   padding: 7px 14px;
-  border: 1px solid #8a6a36;
+  border: 1px solid var(--copper);
   border-bottom: 3px solid var(--chip-color);
   border-radius: 8px;
-  background: #ead9b0;
+  background: var(--grain), var(--aged);
   color: #33230f;
   text-align: center;
 }
@@ -4066,7 +4122,7 @@
   padding: 0 4px;
   font-size: 0.7rem;
   text-align: center;
-  color: #6b5a3e;
+  color: #55452b;
 }
 
 /* =========================================================
@@ -4623,9 +4679,9 @@
   display: grid;
   gap: 12px;
   padding: 12px;
-  border: 1px solid #8a6a36;
+  border: 1px solid var(--copper);
   border-radius: 12px;
-  background: #ead9b0;
+  background: var(--grain), var(--aged);
   box-shadow: 0 14px 32px rgba(5, 3, 1, 0.7);
   color: #33230f;
   text-align: left;
@@ -4641,7 +4697,7 @@
   gap: 8px;
   border: 1px solid rgba(125, 95, 42, 0.6);
   border-radius: 9px;
-  background: rgba(255, 250, 232, 0.6);
+  background: rgba(255, 246, 222, 0.4);
   color: inherit;
   font-size: 0.84rem;
   font-weight: 700;
@@ -4745,7 +4801,7 @@
   /* On the root: the open log is mounted outside the shell */
   :root {
     --side-left: clamp(176px, 17vw, 256px);
-    --side-right: clamp(240px, 22vw, 336px);
+    --side-right: clamp(300px, 22vw, 336px);
   }
 
   .game-shell {
@@ -4865,15 +4921,59 @@
   }
 
   .card-fan {
-    padding: 0;
+    --fan-spread: 1.5;
+    padding: 14px 0 10px;
   }
 
   .game-card-fan {
-    width: clamp(50px, 4.6vw, 70px);
+    width: clamp(68px, 5vw, 74px);
   }
 
   .card-fan .game-card-fan:not(:first-child) {
-    margin-left: -11px;
+    margin-left: -21px;
+  }
+
+  .action-title {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  .action-cost {
+    gap: 5px;
+  }
+
+  .cost-chip {
+    gap: 3px;
+    padding: 1px 6px;
+    font-size: 0.78rem;
+  }
+
+  .cost-chip svg {
+    width: 13px;
+    height: 13px;
+  }
+
+  .action-stock,
+  .quick-trade-btn,
+  .quick-trade-btn small {
+    font-size: 0.76rem;
+  }
+
+  .action-stock {
+    padding: 1px 7px;
+    border: 1px solid rgba(201, 162, 83, 0.45);
+    border-radius: 999px;
+    background: #120c07;
+    color: #fff1cf;
+  }
+
+  .action-stock.is-empty {
+    border-color: rgba(242, 160, 168, 0.5);
+    color: #ffb3ba;
+  }
+
+  .quick-trade-btn {
+    background: #120c07;
   }
 
   .quick-actions,
@@ -4961,7 +5061,7 @@
     content: '';
     position: absolute;
     inset: -16px;
-    border: 1px solid #8a6a36;
+    border: 1px solid var(--copper);
     background:
       radial-gradient(circle, #f6e2a8 0 2px, #6b4f20 2.5px 4px, transparent 4.5px) 0 0 / 26px 26px no-repeat,
       radial-gradient(circle, #f6e2a8 0 2px, #6b4f20 2.5px 4px, transparent 4.5px) 100% 0 / 26px 26px no-repeat,
