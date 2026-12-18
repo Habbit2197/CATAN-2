@@ -292,6 +292,21 @@ export class RoomManager {
     };
   }
 
+  /** Counters for /health; rooms only live in memory, so a restart sets them to zero. */
+  public getStats(): {
+    readonly rooms: number;
+    readonly startedRooms: number;
+    readonly connectedPlayers: number;
+  } {
+    let startedRooms = 0;
+    let connectedPlayers = 0;
+    for (const room of this.rooms.values()) {
+      if (room.gameState !== null) startedRooms++;
+      connectedPlayers += room.players.filter((p) => p.botLevel === null && p.connected).length;
+    }
+    return { rooms: this.rooms.size, startedRooms, connectedPlayers };
+  }
+
   public getRoomSnapshot(roomCode: string): RoomSnapshot | null {
     const room = this.rooms.get(roomCode.toUpperCase());
     return room ? this.toSnapshot(room) : null;

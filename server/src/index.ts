@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import cors from 'cors';
 import express from 'express';
@@ -15,14 +16,35 @@ import type {
 import { RoomManager } from './roomManager.ts';
 import type { GameUpdate } from './roomManager.ts';
 
+// Render (and most hosts) give the port in PORT and need the server reachable from outside
 const PORT = Number(process.env.PORT ?? 3001);
+const HOST = process.env.HOST ?? '0.0.0.0';
+
+const PACKAGE_VERSION = (
+  JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
+    readonly version: string;
+  }
+).version;
+/** Render sets RENDER_GIT_COMMIT on every deploy. */
+const COMMIT = process.env.RENDER_GIT_COMMIT ?? process.env.GIT_COMMIT ?? null;
+const STARTED_AT = new Date().toISOString();
 
 const app = express();
 app.use(cors({ origin: true }));
 app.use(express.json());
 
 app.get('/health', (_req, res) => {
-  res.json({ ok: true, service: 'catan-authoritative-server' });
+  res.set('Cache-Control', 'no-store');
+  res.json({
+    ok: true,
+    service: 'catan-authoritative-server',
+    version: PACKAGE_VERSION,
+    commit: COMMIT,
+    node: process.version,
+    startedAt: STARTED_AT,
+    uptimeSeconds: Math.round(process.uptime()),
+    ...roomManager.getStats(),
+  });
 });
 
 const httpServer = createServer(app);
@@ -392,6 +414,21 @@ io.on('connection', (socket) => {
   });
 });
 
-httpServer.listen(PORT, () => {
-  console.log(`Catan authoritative server listening on http://localhost:${PORT}`);
+httpServer.listen(PORT, HOST, () => {
+  const address = httpServer.address();
+  const port = typeof address === 'object' && address ? address.port : PORT;
+  // Tests read this line to learn the port when PORT=0
+  console.log(
+    `Catan authoritative server listening on http://${HOST}:${port} (Node ${process.version})`,
+  );
 });
+
+// Render sends SIGTERM before a deploy or a restart: close cleanly instead of being killed
+for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+  process.once(signal, () => {
+    console.log(`${signal} received: closing (rooms in memory are lost).`);
+    void io.close();
+    httpServer.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref();
+  });
+}
