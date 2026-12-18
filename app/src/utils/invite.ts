@@ -35,13 +35,18 @@ function getPublicBaseUrl(): string | null {
   return Capacitor.isNativePlatform() ? null : window.location.origin;
 }
 
+/** The link guests open; null inside the native app without VITE_PUBLIC_URL. */
+export function getInviteUrl(code: string): string | null {
+  const base = getPublicBaseUrl();
+  return base ? buildInviteUrl(code, base) : null;
+}
+
 export type ShareResult = 'shared' | 'copied' | 'cancelled' | 'failed';
 
 /** Share sheet on touch devices, clipboard on the rest. */
 export async function shareInvite(code: string): Promise<ShareResult> {
   const t = getT();
-  const base = getPublicBaseUrl();
-  const url = base ? buildInviteUrl(code, base) : null;
+  const url = getInviteUrl(code);
   const text = t.invite.text(code);
   const isTouch = window.matchMedia('(pointer: coarse)').matches;
 

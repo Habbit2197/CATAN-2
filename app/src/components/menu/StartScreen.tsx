@@ -384,22 +384,35 @@ function OnlineSetup({
   );
   const [captainId, setCaptainId] = useState<CaptainId>(CAPTAIN_ORDER[0]);
   const [code, setCode] = useState(inviteCode ?? '');
-  const canJoin = !mp.connecting && code.trim().length === 4;
+  /** A Create or Join on its way, maybe waiting for the server to wake up. */
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const isConfigured = mp.serverUrl !== null;
+  const canSubmit =
+    isConfigured && !isSubmitting && (tab === 'create' || code.trim().length === 4);
 
   // Connecting on arrival wakes the server while the player fills in the form
-  const { connect } = mp;
+  const { connect, warmUpServer } = mp;
   useEffect(() => {
+    void warmUpServer();
     ignoreRejection(connect());
-  }, [connect]);
+  }, [connect, warmUpServer]);
 
+  // Pressing while the server wakes up is fine: the request waits for the connection
   const submit = () => {
+    if (!canSubmit) return;
+    playUiTap();
+    setIsSubmitting(true);
+    const done = () => setIsSubmitting(false);
     if (tab === 'create') {
-      ignoreRejection(mp.createRoom(name, seats, captainId, options));
-    } else if (canJoin) {
+      mp.createRoom(name, seats, captainId, options).then(done, done);
+    } else {
       // joinRoom has no captain field: the choice is sent once seated
-      ignoreRejection(mp.joinRoom(code, name).then(() => mp.selectCaptain(captainId)));
+      mp.joinRoom(code, name)
+        .then(() => mp.selectCaptain(captainId))
+        .then(done, done);
     }
   };
+  const isWaitingServer = mp.status !== 'connected';
 
   return (
     <Panel
@@ -414,18 +427,23 @@ function OnlineSetup({
               {localizeMessage(mp.error)}
             </div>
           )}
+          {isSubmitting && isWaitingServer && <p className="setup-note">{t.menu.queuedNote}</p>}
           <button
             type="button"
-            className="primary-cta-btn cta-roll"
-            disabled={tab === 'create' ? mp.connecting : !canJoin}
+            className={`primary-cta-btn ${canSubmit ? 'cta-roll' : 'cta-waiting'}`}
+            disabled={!canSubmit}
             onClick={submit}
           >
-            {mp.connecting ? t.menu.connecting : tab === 'create' ? t.menu.createRoom : t.menu.joinRoom}
+            {isSubmitting
+              ? t.menu.connecting
+              : tab === 'create'
+                ? isWaitingServer ? t.menu.createWhenAwake : t.menu.createRoom
+                : isWaitingServer ? t.menu.joinWhenAwake : t.menu.joinRoom}
           </button>
         </>
       }
     >
-      <ConnectionStatus status={mp.status} onRetry={() => ignoreRejection(connect())} />
+      <ConnectionStatus mp={mp} canCancel />
       {!hasNetwork && (
         <p className="setup-note">
           {t.menu.noNetwork}
@@ -500,9 +518,11 @@ function OnlineLobby({
   const isHost = room.hostPlayerId === mp.playerId;
   const me = room.players.find((p) => p.id === mp.playerId);
   const isReady = me?.ready === true;
-  const unreadyCount = room.players.filter((p) => !p.isHost && !p.ready).length;
+  const offline = room.players.filter((p) => !p.isHost && !p.isBot && !p.connected);
+  const unreadyCount = room.players.filter((p) => !p.isHost && !p.ready && p.connected).length;
   const hasCrew = room.players.length >= 2;
-  const hasFreeSeat = room.players.length < room.maxPlayers;
+  const freeSeats = room.maxPlayers - room.players.length;
+  const hasFreeSeat = freeSeats > 0;
   const isAlliance = room.options?.alliances === true;
   const teamProblem = !isAlliance
     ? null
@@ -511,8 +531,18 @@ function OnlineLobby({
       : areTeamsEven(room.players)
         ? null
         : t.menu.evenTeams;
-  const canStart = hasCrew && unreadyCount === 0 && teamProblem === null;
+  /** Everything that keeps the host from starting, the most urgent first. */
+  const blockers = [
+    !mp.connected && t.menu.startOffline,
+    !hasCrew && t.menu.needOne,
+    offline.length > 0 && t.menu.waitingReconnect(offline.map((p) => showName(p.name)).join(', ')),
+    unreadyCount > 0 &&
+      t.menu.waitingFor(unreadyCount === 1 ? t.menu.oneUnready : t.menu.unready(unreadyCount)),
+    teamProblem,
+  ].filter((reason): reason is string => typeof reason === 'string');
+  const canStart = blockers.length === 0;
   const [botLevel, setBotLevel] = useState<BotLevel>('navigator');
+  const emptySeats = Array.from({ length: isAlliance ? 0 : freeSeats }, (_, idx) => idx);
 
   return (
     <Panel
@@ -527,20 +557,29 @@ function OnlineLobby({
               {localizeMessage(mp.error)}
             </div>
           )}
+          {isHost && blockers.length > 1 && (
+            <div className="start-reasons" role="status">
+              <small>{t.menu.startBlocked}</small>
+              <ul>
+                {blockers.map((reason) => (
+                  <li key={reason}>{reason}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {isHost && canStart && hasFreeSeat && !isAlliance && (
+            <p className="setup-note">
+              {freeSeats === 1 ? t.menu.oneFreeSeat : t.menu.freeSeats(freeSeats)}
+            </p>
+          )}
           {isHost ? (
             <button
               type="button"
               className={`primary-cta-btn ${canStart ? 'cta-roll' : 'cta-waiting'}`}
-              disabled={!canStart || !mp.connected}
+              disabled={!canStart}
               onClick={() => ignoreRejection(mp.startGame())}
             >
-              {!hasCrew
-                ? t.menu.needOne
-                : canStart
-                  ? t.menu.startMatch
-                  : teamProblem !== null
-                    ? teamProblem
-                    : t.menu.waitingFor(unreadyCount === 1 ? t.menu.oneUnready : t.menu.unready(unreadyCount))}
+              {canStart ? t.menu.startMatch : blockers[0]}
             </button>
           ) : (
             <button
@@ -559,7 +598,7 @@ function OnlineLobby({
         </>
       }
     >
-      <ConnectionStatus status={mp.status} />
+      <ConnectionStatus mp={mp} />
       {hasFreeSeat && <InviteButton code={room.code} />}
       <p className="setup-note">
         {t.menu.aboard(room.players.length, room.maxPlayers)}
@@ -571,8 +610,15 @@ function OnlineLobby({
         members={room.players}
         teamSize={isAlliance ? room.maxPlayers / 2 : null}
         renderSeat={(p) => (
-          <li key={p.id} className={`crew-seat ${p.id === mp.playerId ? 'is-active' : ''}`}>
-            <span className="start-player-dot" style={{ backgroundColor: p.color }} aria-hidden="true" />
+          <li
+            key={p.id}
+            className={`crew-seat ${p.id === mp.playerId ? 'is-active' : ''} ${p.connected || p.isBot ? '' : 'is-offline'}`}
+          >
+            <span
+              className={`start-player-dot ${p.isBot ? '' : p.connected ? 'is-online' : 'is-away'}`}
+              style={{ backgroundColor: p.color }}
+              aria-hidden="true"
+            />
             <span className="crew-name">
               <strong>{showName(p.name)}</strong>
               <small>
@@ -619,6 +665,19 @@ function OnlineLobby({
           </li>
         )}
       />
+      {emptySeats.length > 0 && (
+        <ul className="crew-list is-single crew-free" aria-label={t.menu.freeSeat}>
+          {emptySeats.map((idx) => (
+            <li key={idx} className="crew-seat is-free">
+              <span className="start-player-dot" aria-hidden="true" />
+              <span className="crew-name">
+                <strong>{t.menu.freeSeat}</strong>
+                <small>{isHost ? t.menu.freeSeatHostHint : t.menu.freeSeatGuestHint}</small>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
 
       {isHost && hasFreeSeat && (
         <div className="add-bot">
@@ -689,7 +748,7 @@ function ResumePanel({
       <p className="setup-note">
         {t.menu.resuming}{mp.savedSession ? t.menu.resumingAs(mp.savedSession.playerName) : ''}…
       </p>
-      <ConnectionStatus status={mp.status} />
+      <ConnectionStatus mp={mp} canCancel />
     </Panel>
   );
 }
@@ -851,6 +910,9 @@ export function StartScreen({
             <div className="error-banner" role="alert">
               {localizeMessage(mp.error)}
             </div>
+          )}
+          {mp.savedSession && mp.status === 'idle' && mp.connectionIssue && mp.connectionIssue.kind !== 'config' && (
+            <ConnectionStatus mp={mp} onRetry={() => ignoreRejection(mp.resumeSavedSession())} />
           )}
           <PlayerStatsStrip key={`${isTrophiesOpen}`} onOpenTrophies={() => setIsTrophiesOpen(true)} />
         </nav>
