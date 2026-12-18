@@ -115,7 +115,7 @@ describe('messages of the match and the server', () => {
         .map((text) => text.replace(/^\{\} (?=[A-Z])|\{\}$/g, '').replace('{} y {}', '{}').trim())
         .filter((text) => /[a-z] /.test(text) && /[.!)]$/.test(text) && /[A-ZÁÉÍÓÚ¡«{]/.test(text[0]))
         // For the console, and for nobody
-        .filter((text) => !/^(Failed|Código incompleto|Número fuera|Gran Expedición)/.test(text));
+        .filter((text) => !/^(Failed|Código incompleto|Número fuera|Gran Expedición|Catan authoritative|\{\} received)/.test(text));
       expect(literals.length, path).toBeGreaterThan(0);
       expect(literals.filter((text) => !known.some((es) => es.includes(text))), path).toEqual([]);
     }

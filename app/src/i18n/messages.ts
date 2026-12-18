@@ -238,6 +238,7 @@ export const MESSAGES: readonly (readonly [es: string, en: string])[] = [
   // Errors of the connection
   ['La sala {name} ya no está activa.', 'Room {name} is no longer active.'],
   ['Conexión cancelada.', 'Connection cancelled.'],
+  ['Servidor online no configurado.', 'Online server not configured.'],
   ['No se pudo conectar con el servidor. Comprueba tu conexión e inténtalo de nuevo.', 'Could not connect to the server. Check your connection and try again.'],
   ['No se pudo conectar. Comprueba tu conexión a internet.', 'Could not connect. Check your internet connection.'],
   ['El servidor no responde. Inténtalo de nuevo.', 'The server is not responding. Try again.'],

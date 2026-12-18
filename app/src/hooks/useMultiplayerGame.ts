@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Socket } from 'socket.io-client';
 import type { CaptainId } from '../core/captains.ts';
 import { DEFAULT_GAME_OPTIONS } from '../core/gameOptions.ts';
@@ -14,6 +14,8 @@ import type {
   TeamId,
 } from '../core/types.ts';
 import { getT } from '../i18n/index.ts';
+import { getServerUrlConfig } from '../utils/serverUrl.ts';
+import type { ServerUrlConfig, ServerUrlProblem } from '../utils/serverUrl.ts';
 
 export type MultiplayerGameAction =
   | { readonly type: 'place_setup_settlement'; readonly vertexId: string }
@@ -183,9 +185,28 @@ function writeStoredSession(session: StoredSession | null): void {
  */
 export type ConnectionStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting';
 
+/**
+ * Why the last attempt did not get through, for the connection panel.
+ * - config: VITE_SERVER_URL missing, malformed or http behind https ('mixed' is still tried)
+ * - timeout: nothing answered before CONNECT_DEADLINE_MS
+ * - load_failed: the socket.io library itself could not be downloaded
+ */
+export type ConnectionIssue =
+  | { readonly kind: 'config'; readonly problem: ServerUrlProblem }
+  | { readonly kind: 'timeout' }
+  | { readonly kind: 'load_failed' };
+
+/**
+ * What the warm-up request to /health learnt while the socket connects.
+ * - unknown: not asked yet; waking: asked, no answer yet; awake: answered; unreachable: failed
+ */
+export type ServerWake = 'unknown' | 'waking' | 'awake' | 'unreachable';
+
 /** Long enough for a cold start of the server on Render. */
 const CONNECT_DEADLINE_MS = 75_000;
 const ACK_TIMEOUT_MS = 12_000;
+/** Render's free plan sleeps after 15 idle minutes: a newer answer means it is still up. */
+const AWAKE_FOR_MS = 5 * 60_000;
 
 interface PendingConnection {
   readonly promise: Promise<Socket>;
@@ -199,17 +220,41 @@ export interface ActiveReaction extends ReactionEvent {
   readonly key: number;
 }
 
+/** A readable reason out of what socket.io reports in 'connect_error'. */
+function describeConnectError(err: Error & { readonly description?: unknown }): string {
+  const description =
+    err.description instanceof Error
+      ? err.description.message
+      : typeof err.description === 'number'
+        ? `HTTP ${err.description}`
+        : null;
+  return description ? `${err.message} (${description})` : err.message;
+}
+
 export function useMultiplayerGame(serverUrl?: string) {
-  const resolvedUrl =
-    serverUrl ??
-    (import.meta.env.VITE_SERVER_URL as string | undefined) ??
-    'http://localhost:3001';
+  const serverConfig = useMemo<ServerUrlConfig>(
+    () => (serverUrl ? { url: serverUrl.replace(/\/+$/, ''), problem: null } : getServerUrlConfig()),
+    [serverUrl],
+  );
+  const resolvedUrl = serverConfig.url;
+  const configIssue = useMemo<ConnectionIssue | null>(
+    () => (serverConfig.problem ? { kind: 'config', problem: serverConfig.problem } : null),
+    [serverConfig.problem],
+  );
 
   const socketRef = useRef<Socket | null>(null);
   const pendingRef = useRef<PendingConnection | null>(null);
   /** Seat to claim on every (re)connection; null while not in a room. */
   const seatRef = useRef<StoredSession | null>(null);
   const [status, setStatus] = useState<ConnectionStatus>('idle');
+  /** When the current attempt began, for the seconds counter; null outside 'connecting'. */
+  const [connectingSince, setConnectingSince] = useState<number | null>(null);
+  const [connectionIssue, setConnectionIssue] = useState<ConnectionIssue | null>(configIssue);
+  /** Last 'connect_error' of socket.io, as it reported it. */
+  const [lastConnectError, setLastConnectError] = useState<string | null>(null);
+  const [serverWake, setServerWake] = useState<ServerWake>('unknown');
+  const wakeRef = useRef<{ readonly at: number; readonly ok: boolean } | null>(null);
+  const warmingRef = useRef<Promise<void> | null>(null);
   const [isResuming, setIsResuming] = useState(() => readStoredSession() !== null);
   const [room, setRoomSnapshot] = useState<OnlineRoomSnapshot | null>(null);
   /** End of the running turn clock in this device's time; null without a clock. */
@@ -264,20 +309,26 @@ export function useMultiplayerGame(serverUrl?: string) {
     (socket: Socket) => {
       const seat = seatRef.current;
       if (!seat) return;
-      socket.emit(
-        'joinRoom',
-        { code: seat.roomCode, playerName: seat.playerName, sessionToken: seat.sessionToken },
-        (res: ServerAck<SessionJoinResponse>) => {
-          if (seatRef.current !== seat) return;
-          if (res.ok && res.data) {
-            enterRoom(res.data, seat.playerName);
-          } else {
-            // Rooms live in the server's memory, so they vanish when it restarts
-            forgetRoom();
-            setError(`La sala ${seat.roomCode} ya no está activa.`);
-          }
-        },
-      );
+      socket
+        .timeout(ACK_TIMEOUT_MS)
+        .emit(
+          'joinRoom',
+          { code: seat.roomCode, playerName: seat.playerName, sessionToken: seat.sessionToken },
+          (timeoutError: Error | null, res?: ServerAck<SessionJoinResponse>) => {
+            if (seatRef.current !== seat) return;
+            if (!timeoutError && res?.ok && res.data) {
+              enterRoom(res.data, seat.playerName);
+            } else if (timeoutError) {
+              // No answer: the seat is kept, and the next connection claims it again
+              setIsResuming(false);
+              setError('El servidor no responde. Inténtalo de nuevo.');
+            } else {
+              // Rooms live in the server's memory, so they vanish when it restarts
+              forgetRoom();
+              setError(`La sala ${seat.roomCode} ya no está activa.`);
+            }
+          },
+        );
     },
     [enterRoom, forgetRoom],
   );
@@ -295,11 +346,46 @@ export function useMultiplayerGame(serverUrl?: string) {
     seatRef.current = null;
     if (socket) {
       socket.off();
+      socket.io.off();
       socket.disconnect();
     }
     setStatus('idle');
+    setConnectingSince(null);
     setIsResuming(false);
   }, []);
+
+  /**
+   * Asks /health so that a sleeping Render instance starts waking up before the player
+   * presses Create or Join. Never fails: what it learns goes to `serverWake`.
+   */
+  const warmUpServer = useCallback((): Promise<void> => {
+    if (!resolvedUrl) return Promise.resolve();
+    const last = wakeRef.current;
+    if (last?.ok && Date.now() - last.at < AWAKE_FOR_MS) {
+      setServerWake('awake');
+      return Promise.resolve();
+    }
+    if (warmingRef.current) return warmingRef.current;
+    setServerWake('waking');
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), CONNECT_DEADLINE_MS);
+    const warming = fetch(`${resolvedUrl}/health`, { cache: 'no-store', signal: controller.signal })
+      .then(
+        (res) => res.ok,
+        () => false,
+      )
+      .then((ok) => {
+        wakeRef.current = { at: Date.now(), ok };
+        setServerWake(ok ? 'awake' : 'unreachable');
+        if (!ok) console.warn(`[online] ${resolvedUrl}/health did not answer.`);
+      })
+      .finally(() => {
+        window.clearTimeout(timer);
+        warmingRef.current = null;
+      });
+    warmingRef.current = warming;
+    return warming;
+  }, [resolvedUrl]);
 
   const ensureSocket = useCallback((): Promise<Socket> => {
     const existing = socketRef.current;
@@ -309,8 +395,15 @@ export function useMultiplayerGame(serverUrl?: string) {
     if (pendingRef.current) {
       return pendingRef.current.promise;
     }
+    if (!resolvedUrl) {
+      // Production build without VITE_SERVER_URL: localhost would only fail later and in silence
+      setConnectionIssue(configIssue);
+      setIsResuming(false);
+      return Promise.reject(new Error('Servidor online no configurado.'));
+    }
 
     setError(null);
+    setConnectionIssue(configIssue);
     let resolve!: (socket: Socket) => void;
     let reject!: (error: Error) => void;
     const promise = new Promise<Socket>((res, rej) => {
@@ -318,12 +411,13 @@ export function useMultiplayerGame(serverUrl?: string) {
       reject = rej;
     });
     const timer = window.setTimeout(() => {
+      if (pendingRef.current !== attempt) return;
       pendingRef.current = null;
-      const message = 'No se pudo conectar con el servidor. Comprueba tu conexión e inténtalo de nuevo.';
-      reject(new Error(message));
+      reject(new Error('No se pudo conectar con el servidor. Comprueba tu conexión e inténtalo de nuevo.'));
+      console.warn(`[online] No connection to ${resolvedUrl} after ${CONNECT_DEADLINE_MS / 1000} s.`);
+      setConnectionIssue({ kind: 'timeout' });
       // A link that worked before keeps retrying in the background
       if (!existing) disconnect();
-      setError(message);
     }, CONNECT_DEADLINE_MS);
     const attempt: PendingConnection = { promise, resolve, reject, timer };
     pendingRef.current = attempt;
@@ -334,11 +428,16 @@ export function useMultiplayerGame(serverUrl?: string) {
     }
 
     setStatus('connecting');
+    setConnectingSince(Date.now());
+    setLastConnectError(null);
+    void warmUpServer();
     const open = ({ io }: typeof import('socket.io-client')) => {
       // Cancelled while the library was being downloaded
       if (pendingRef.current !== attempt) return;
       const socket = io(resolvedUrl, {
         transports: ['websocket', 'polling'],
+        // A network that blocks WebSocket still gets through with long polling
+        tryAllTransports: true,
         reconnection: true,
         reconnectionDelayMax: 5000,
         timeout: 20_000,
@@ -346,7 +445,13 @@ export function useMultiplayerGame(serverUrl?: string) {
       socketRef.current = socket;
 
       socket.on('connect', () => {
+        if (socketRef.current !== socket) return;
         setStatus('connected');
+        setConnectingSince(null);
+        setConnectionIssue(null);
+        setLastConnectError(null);
+        wakeRef.current = { at: Date.now(), ok: true };
+        setServerWake('awake');
         claimSeat(socket);
         const pending = pendingRef.current;
         pendingRef.current = null;
@@ -355,7 +460,18 @@ export function useMultiplayerGame(serverUrl?: string) {
           pending.resolve(socket);
         }
       });
-      socket.on('disconnect', () => setStatus('reconnecting'));
+      socket.on('connect_error', (err: Error) => {
+        if (socketRef.current !== socket) return;
+        const reason = describeConnectError(err);
+        setLastConnectError(reason);
+        console.warn(`[online] connect_error with ${resolvedUrl}: ${reason}`);
+      });
+      socket.on('disconnect', (reason) => {
+        if (socketRef.current !== socket) return;
+        setStatus('reconnecting');
+        // Only this one stops socket.io from retrying by itself
+        if (reason === 'io server disconnect') socket.connect();
+      });
       socket.on('roomUpdated', (snapshot: OnlineRoomSnapshot) => setRoom(snapshot));
       socket.on('gameState', (nextState: GameState) => setGameState(nextState));
       socket.on('reaction', ({ playerId: senderId, reactionId }: ReactionEvent) => {
@@ -372,11 +488,30 @@ export function useMultiplayerGame(serverUrl?: string) {
     import('socket.io-client').then(open, () => {
       if (pendingRef.current !== attempt) return;
       disconnect();
-      setError('No se pudo conectar. Comprueba tu conexión a internet.');
+      setConnectionIssue({ kind: 'load_failed' });
     });
 
     return promise;
-  }, [claimSeat, disconnect, resolvedUrl, setRoom]);
+  }, [claimSeat, configIssue, disconnect, resolvedUrl, setRoom, warmUpServer]);
+
+  /** Gives up the attempt in progress; nothing retries until the player asks. */
+  const cancelConnection = useCallback(() => {
+    disconnect();
+    setConnectionIssue(configIssue);
+    setLastConnectError(null);
+  }, [configIssue, disconnect]);
+
+  /** Starts over from a fresh socket, keeping the seat to claim back if there was one. */
+  const retryConnection = useCallback((): Promise<Socket> => {
+    const seat = seatRef.current;
+    const wasResuming = isResuming;
+    disconnect();
+    // A failed warm-up is asked again
+    if (wakeRef.current && !wakeRef.current.ok) wakeRef.current = null;
+    seatRef.current = seat;
+    if (seat && wasResuming) setIsResuming(true);
+    return ensureSocket();
+  }, [disconnect, ensureSocket, isResuming]);
 
   /** Emits an acknowledged event; failures reach the player through `error`. */
   const request = useCallback(
@@ -583,6 +718,14 @@ export function useMultiplayerGame(serverUrl?: string) {
     isResuming,
     connect: ensureSocket,
     disconnect,
+    cancelConnection,
+    retryConnection,
+    warmUpServer,
+    serverUrl: resolvedUrl,
+    connectingSince,
+    connectionIssue,
+    lastConnectError,
+    serverWake,
     room,
     turnDeadlineAt,
     playerId,

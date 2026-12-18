@@ -1696,3 +1696,113 @@
   line-height: 1.4;
   color: #efe3c4;
 }
+
+/* ---------- Online: connection detail, free seats, start blockers ---------- */
+.connection-status {
+  flex-wrap: wrap;
+}
+
+.connection-status.is-problem {
+  --light: #f87171;
+  align-items: flex-start;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  background: rgba(153, 27, 27, 0.22);
+}
+
+.connection-status.is-problem .connection-light {
+  margin-top: 4px;
+}
+
+.connection-actions {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.connection-actions:empty {
+  display: none;
+}
+
+.connection-retry.is-quiet {
+  border-color: rgba(201, 162, 83, 0.4);
+  color: #d5c6a3;
+}
+
+.connection-causes ul,
+.start-reasons ul {
+  margin: 2px 0 0;
+  padding-left: 18px;
+  font-size: 0.74rem;
+  font-weight: 500;
+  line-height: 1.35;
+  color: #d5c6a3;
+}
+
+.connection-detail {
+  overflow-wrap: anywhere;
+  opacity: 0.85;
+}
+
+.start-reasons {
+  font-size: 0.76rem;
+  color: #d5c6a3;
+}
+
+.crew-seat.is-offline {
+  opacity: 0.7;
+  border-style: dashed;
+}
+
+.crew-seat.is-free {
+  border-style: dashed;
+  background: transparent;
+  opacity: 0.75;
+}
+
+.crew-seat.is-free .start-player-dot {
+  background: transparent;
+  border: 1px dashed #a89a7c;
+}
+
+.start-player-dot.is-online {
+  box-shadow: 0 0 0 2px rgba(127, 209, 160, 0.75);
+}
+
+.start-player-dot.is-away {
+  box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.75);
+}
+
+.crew-free {
+  margin-top: -3px;
+}
+
+.invite-link {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.76rem;
+  color: #f6dfa0;
+}
+
+/* Six seats on a 360 px phone: tighter rows, the captain emblem still visible */
+@media (max-width: 400px) {
+  .crew-seat {
+    min-height: 40px;
+    gap: 5px;
+    padding-left: 7px;
+  }
+  .crew-name strong {
+    font-size: 0.84rem;
+  }
+  .ready-tag {
+    font-size: 0.68rem;
+  }
+  .connection-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
