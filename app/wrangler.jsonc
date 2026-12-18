@@ -1,5 +1,6 @@
 {
   "name": "kharos-game",
+  "account_id": "21c2e1d46c368ccf889bc35716296d93",
   "compatibility_date": "2026-12-01",
   "assets": {
     "directory": "dist",
