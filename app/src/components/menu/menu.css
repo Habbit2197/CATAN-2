@@ -1733,6 +1733,7 @@
 .connection-causes ul,
 .start-reasons ul {
   margin: 2px 0 0;
+  list-style: disc;
   padding-left: 18px;
   font-size: 0.74rem;
   font-weight: 500;
@@ -1764,6 +1765,10 @@
 .crew-seat.is-free .start-player-dot {
   background: transparent;
   border: 1px dashed #a89a7c;
+}
+
+.ready-tag.is-away {
+  color: #fca5a5;
 }
 
 .start-player-dot.is-online {

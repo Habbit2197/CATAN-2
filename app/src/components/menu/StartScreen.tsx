@@ -437,8 +437,8 @@ function OnlineSetup({
             {isSubmitting
               ? t.menu.connecting
               : tab === 'create'
-                ? isWaitingServer ? t.menu.createWhenAwake : t.menu.createRoom
-                : isWaitingServer ? t.menu.joinWhenAwake : t.menu.joinRoom}
+                ? isWaitingServer && isConfigured ? t.menu.createWhenAwake : t.menu.createRoom
+                : isWaitingServer && isConfigured ? t.menu.joinWhenAwake : t.menu.joinRoom}
           </button>
         </>
       }
@@ -627,17 +627,23 @@ function OnlineLobby({
                   p.isBot && p.botLevel && BOT_LEVEL_LABELS[p.botLevel].title,
                   p.isHost && t.menu.host,
                   p.id === mp.playerId && t.menu.you,
-                  !p.connected && t.menu.offline,
                 ]
                   .filter(Boolean)
                   .join(' · ')}
               </small>
             </span>
-            {!p.isHost && (
-              <span className={`ready-tag ${p.ready ? 'is-ready' : ''}`}>
-                <GameIcon name={p.ready ? 'check' : 'hourglass'} size={13} />
-                {p.ready ? t.menu.ready : t.menu.pending}
+            {!p.isBot && !p.connected ? (
+              <span className="ready-tag is-away">
+                <GameIcon name="close" size={13} />
+                {t.menu.offline}
               </span>
+            ) : (
+              !p.isHost && (
+                <span className={`ready-tag ${p.ready ? 'is-ready' : ''}`}>
+                  <GameIcon name={p.ready ? 'check' : 'hourglass'} size={13} />
+                  {p.ready ? t.menu.ready : t.menu.pending}
+                </span>
+              )
             )}
             <CaptainEmblem captainId={p.captainId} size={22} />
             {isAlliance && p.teamId && (isHost || p.id === mp.playerId) && (

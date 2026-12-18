@@ -225,7 +225,7 @@ function describeConnectError(err: Error & { readonly description?: unknown }): 
   const description =
     err.description instanceof Error
       ? err.description.message
-      : typeof err.description === 'number'
+      : typeof err.description === 'number' && err.description > 0
         ? `HTTP ${err.description}`
         : null;
   return description ? `${err.message} (${description})` : err.message;

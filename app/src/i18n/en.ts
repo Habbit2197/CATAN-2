@@ -810,7 +810,7 @@ export const en: Dictionary = {
     readyNote: ' Ready: the host will start the match.',
     host: 'host',
     you: 'you',
-    offline: 'offline',
+    offline: 'Offline',
     ready: 'Ready',
     pending: 'Pending',
     removeSeat: (pName: Value) => `Remove ${pName} from the room`,

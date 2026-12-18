@@ -767,7 +767,7 @@ export const es = {
     readyNote: ' Listo: el anfitrión iniciará la partida.',
     host: 'anfitrión',
     you: 'tú',
-    offline: 'sin conexión',
+    offline: 'Sin conexión',
     ready: 'Listo',
     pending: 'Pendiente',
     removeSeat: (pName: Value) => `Retirar a ${pName} de la sala`,
