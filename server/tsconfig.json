@@ -14,5 +14,7 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["src/**/*.ts", "../app/src/core/**/*.ts"]
+  "include": ["src/**/*.ts", "../app/src/core/**/*.ts"],
+  // The app's own tests import vitest from app/node_modules, absent in a server-only install
+  "exclude": ["../app/src/core/**/*.test.ts"]
 }

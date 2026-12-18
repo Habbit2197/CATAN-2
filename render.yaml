@@ -1,0 +1,27 @@
+# Render Blueprint for the authoritative Socket.io server.
+#
+# No rootDir on purpose: server/ imports ../app/src/core, and Render leaves files outside a
+# service's root directory out of its build and runtime. From the repo root both folders are
+# there; the commands step into server/. app/src/core has no npm dependencies, so installing
+# server/ is enough.
+services:
+  - type: web
+    name: kharos-server
+    runtime: node
+    plan: free
+    buildCommand: cd server && npm ci
+    startCommand: cd server && npm start
+    healthCheckPath: /health
+    autoDeploy: true
+    # Only redeploy (and lose the rooms in memory) when the server or the shared rules change
+    buildFilter:
+      paths:
+        - server/**
+        - app/src/core/**
+        - app/package.json
+        - render.yaml
+        - .node-version
+    envVars:
+      # `node src/index.ts` needs type stripping without a flag: Node 22.18 or later
+      - key: NODE_VERSION
+        value: "24"
