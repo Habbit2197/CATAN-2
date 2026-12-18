@@ -6,3 +6,4 @@ dist/
 .env.*
 ios/
 android/
+!.env.example
